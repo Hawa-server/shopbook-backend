@@ -45,17 +45,34 @@ async function checkReceipts(sequelize) {
     WHERE r.recordId IS NULL`)) {
     problems.push({ problem: 'sale_without_registry', businessId: s.businessId, saleId: s.id, receiptNumber: s.receiptNumber });
   }
+  // BE10: corrections share the same registry.
+  for (const r of await select(sequelize, `
+    SELECT r.businessId, r.receiptNumber, r.recordId FROM ReceiptNumber r
+    LEFT JOIN Correction c ON c.businessId = r.businessId AND c.id = r.recordId AND c.receiptNumber = r.receiptNumber
+    WHERE r.recordType = 'correction' AND c.id IS NULL`)) {
+    problems.push({ problem: 'registry_without_correction', businessId: r.businessId, receiptNumber: r.receiptNumber, recordId: r.recordId });
+  }
+  for (const c of await select(sequelize, `
+    SELECT c.businessId, c.id, c.receiptNumber FROM Correction c
+    LEFT JOIN ReceiptNumber r ON r.businessId = c.businessId AND r.receiptNumber = c.receiptNumber AND r.recordType = 'correction' AND r.recordId = c.id
+    WHERE r.recordId IS NULL`)) {
+    problems.push({ problem: 'correction_without_registry', businessId: c.businessId, correctionId: c.id, receiptNumber: c.receiptNumber });
+  }
   return problems;
 }
 
 // Every customer rebuilt FROM SCRATCH with the debt rule (BE9), compared
 // with what's stored: the cached balance and oldestUnpaidAt on the customer,
 // and every debt lot, credit lot and allocation (so the fast "newest event"
-// path is checked against the full rebuild). Reads only.
-async function checkBalances(sequelize) {
+// path is checked against the full rebuild). Reads only. `businessId`
+// (optional) checks one business only (support:rebuild-balances, BE17).
+async function checkBalances(sequelize, { businessId } = {}) {
   const models = sequelize.models.Customer ? sequelize.models : defineModels(sequelize);
   const problems = [];
-  const customers = await select(sequelize, 'SELECT c.businessId, c.id, c.balanceMinor, c.oldestUnpaidAt, b.timezone FROM Customer c JOIN Business b ON b.id = c.businessId');
+  const customers = (await sequelize.query(
+    `SELECT c.businessId, c.id, c.balanceMinor, c.oldestUnpaidAt, b.timezone FROM Customer c JOIN Business b ON b.id = c.businessId${businessId ? ' WHERE c.businessId = :businessId' : ''}`,
+    { replacements: { businessId }, type: sequelize.QueryTypes.SELECT },
+  ));
   for (const c of customers) {
     const ids = { businessId: c.businessId, customerId: c.id };
     const expected = debtRule.rebuild(c.businessId, await debtLots.loadEvents(models, undefined, { ...ids, timeZone: c.timezone }));

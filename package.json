@@ -20,6 +20,12 @@
     "check:balances": "node --env-file=.env scripts/check.js balances",
     "check:photo-storage": "node --env-file=.env scripts/check-photo-storage.js",
     "dev:sign": "node scripts/dev-sign.js",
+    "support:purge-closed": "node --env-file=.env scripts/support/purge-closed.js",
+    "support:find": "node --env-file=.env scripts/support/find.js",
+    "support:counts": "node --env-file=.env scripts/support/counts.js",
+    "support:reset-owner-password": "node --env-file=.env scripts/support/reset-owner-password.js",
+    "support:rebuild-balances": "node --env-file=.env scripts/support/rebuild-balances.js",
+    "support:sentry-check": "node --env-file=.env scripts/support/sentry-check.js",
     "test:isolation": "node --env-file-if-exists=.env.test node_modules/jest/bin/jest.js --runInBand tests/isolation",
     "test:sync": "node scripts/repeat-tests.js 3 tests/torture",
     "test:concurrency": "node scripts/repeat-tests.js 3 tests/concurrency",
@@ -39,6 +45,7 @@
     ]
   },
   "dependencies": {
+    "@sentry/node": "^11.23.0",
     "argon2": "^0.45.2",
     "aws4fetch": "^1.0.20",
     "cookie-parser": "^1.4.7",

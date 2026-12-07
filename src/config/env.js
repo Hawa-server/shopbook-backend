@@ -5,6 +5,7 @@
 
 const fs = require('node:fs');
 const { z } = require('zod');
+const { version: PACKAGE_VERSION } = require('../../package.json');
 
 // The phone app's address while developing locally (Vite's default port).
 // Allowed by CORS and the Origin check only when NODE_ENV=development.
@@ -14,8 +15,7 @@ const DEV_CLIENT_ORIGIN = 'http://localhost:5173';
 // no password). Every other empty value is treated as missing.
 const EMPTY_ALLOWED = new Set(['DB_PASSWORD']);
 
-// The shape of every variable the server reads. Later tasks add their own
-// (SENTRY_DSN in BE17).
+// The shape of every variable the server reads.
 const shape = {
   NODE_ENV: z.enum(['development', 'test', 'production']),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -65,6 +65,13 @@ const shape = {
   R2_ACCESS_KEY_ID: z.string().optional(),
   R2_SECRET_ACCESS_KEY: z.string().optional(),
   R2_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/, 'must be a bucket name (lower case, digits, hyphens)').optional(),
+
+  // Error monitoring (BE17): Sentry's project address (its "DSN"). Optional:
+  // without it Sentry is off and errors are only in the server's logs.
+  SENTRY_DSN: z.url().optional(),
+  // The release version being deployed (e.g. 0.2.0), shown by GET /api/health
+  // and tagged on every Sentry error. Defaults to package.json's version.
+  APP_VERSION: z.string().max(64).regex(/^[A-Za-z0-9._+-]+$/, 'must be letters, digits, dots, dashes, + or _').optional(),
 
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error', 'silent']).optional(),
   LOG_PROXY_CHAIN: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
@@ -164,6 +171,7 @@ function parseEnv(source, { skipPhotoStorage = false } = {}) {
     TRUST_PROXY: env.TRUST_PROXY ?? 0,
     APP_URL: env.APP_URL ?? env.CLIENT_URL,
     PHOTO_STORAGE: env.PHOTO_STORAGE ?? defaultPhotoStorage(env.NODE_ENV),
+    APP_VERSION: env.APP_VERSION ?? PACKAGE_VERSION,
     LOG_LEVEL: env.LOG_LEVEL ?? (env.NODE_ENV === 'test' ? 'silent' : 'info'),
     isProduction: env.NODE_ENV === 'production',
     isDevelopment: env.NODE_ENV === 'development',
@@ -191,12 +199,17 @@ function getConfigOrExit() {
   }
 }
 
-// For the migration tools only (sequelize-cli's settings): the same checks
-// WITHOUT the photo-storage ones, since migrations never touch photos. Not
-// cached, so it can never become the server's config.
-function getMigrationConfigOrExit() {
+// For command-line TOOLS only (migrations through sequelize-cli, and the
+// read-only consistency checks in scripts/check.js): the same checks WITHOUT
+// the photo-storage ones, since these tools never touch photos (so the
+// production R2 secret can stay in Render). It becomes this process's config,
+// so the database connection (src/db.js) uses it too. The server never calls
+// it (src/server.js uses getConfigOrExit; a code-rule test checks who may
+// call this), and scripts/check-photo-storage.js keeps the full check.
+function getToolConfigOrExit() {
   try {
-    return parseEnv(process.env, { skipPhotoStorage: true });
+    if (!cached) cached = parseEnv(process.env, { skipPhotoStorage: true });
+    return cached;
   } catch (err) {
     if (!(err instanceof EnvError)) throw err;
     process.stderr.write(`${err.message}\n`);
@@ -204,4 +217,4 @@ function getMigrationConfigOrExit() {
   }
 }
 
-module.exports = { parseEnv, getConfig, getConfigOrExit, getMigrationConfigOrExit, EnvError, DEV_CLIENT_ORIGIN };
+module.exports = { parseEnv, getConfig, getConfigOrExit, getToolConfigOrExit, EnvError, DEV_CLIENT_ORIGIN };

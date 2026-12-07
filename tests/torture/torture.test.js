@@ -423,6 +423,43 @@ describe('debts (BE9)', () => {
   });
 });
 
+describe('returns (BE10)', () => {
+  let locationId;
+  let n = 0;
+  const code = (phone) => phone.devices.get(business).deviceCode;
+  const receipt = (phone) => { n += 1; return `${code(phone)}-${800000 + n}`; };
+
+  test('two phones offline return the same last item at the same moment: both saved, the second flagged overReturn; check:stock still passes', async () => {
+    locationId ??= (await models().Location.findOne({ where: { businessId: business } })).id;
+    const productId = randomUUID();
+    await owner.push(business, [
+      op('product.upsert', { productId, baseVersion: null, fields: { name: 'Return torture sandal', type: 'other', unit: 'pair', retailMinor: 5000, costMinor: 3000 } }),
+      op('stock.create', { movementId: randomUUID(), type: 'opening', locationId, productId, sizeId: null, quantityUnits: 1, recordedAt: new Date(Date.now() - 3600000).toISOString() }),
+    ]);
+    const saleId = randomUUID();
+    const itemId = randomUUID();
+    await owner.push(business, [op('sale.create', {
+      saleId, receiptNumber: receipt(owner), locationId, customerId: null, priceType: 'retail',
+      items: [{ itemId, productId, sizeId: null, quantityUnits: 1, productVersion: 1, setPriceMinor: 5000, agreedPriceMinor: 5000, lineTotalMinor: 5000 }],
+      payments: [{ paymentId: randomUUID(), method: 'cash', amountMinor: 5000 }], subtotalMinor: 5000, paidMinor: 5000, creditMinor: 0,
+      recordedAt: new Date(Date.now() - 1800000).toISOString(),
+    })]);
+    const { phone: manager } = await staffPhone(owner, business, 'manager');
+    const returnOp = (phone) => op('correction.create', {
+      correctionId: randomUUID(), type: 'return', receiptNumber: receipt(phone), locationId, saleId, customerId: null, reason: 'changed_mind',
+      items: [{ itemId: randomUUID(), saleItemId: itemId, quantityUnits: 1, priceMinor: 5000, condition: 'restock' }],
+      valueInMinor: 5000, debtReducedMinor: 0, refundMinor: 5000, refundMethod: 'cash', keptAsCreditMinor: 0, noRefundMinor: 0, recordedAt: new Date().toISOString(),
+    });
+    const [a, b] = await Promise.all([owner.push(business, [returnOp(owner)]), manager.push(business, [returnOp(manager)])]);
+    const results = [a, b].map((r) => r.body.results[0]);
+    expect(results.map((r) => r.status)).toEqual(['saved', 'saved']);
+    expect(results.filter((r) => r.result.flags.overReturn)).toHaveLength(1);
+    expect(await models().Correction.count({ where: { originalSaleId: saleId } })).toBe(2);
+    expect(await checkStock(db.getSequelize())).toEqual([]);
+    expect(await checkReceipts(db.getSequelize())).toEqual([]);
+  });
+});
+
 describe('pulls', () => {
   test('an associate\'s page of only hidden rows still moves the cursor: no endless asking', async () => {
     const { phone } = await staffPhone(owner, business, 'associate');
@@ -457,6 +494,12 @@ describe('pulls', () => {
     expect(again.body.rows.filter((r) => r.data.name === 'Saved during the pull')).toHaveLength(0); // already seen, not repeated
   });
 
+  // Its own time limit, longer than the file's 3 minutes (owner's decision, 6 Dec
+  // 2026): it makes about 2,000 separate commits, and on the development laptop
+  // the drive sometimes freezes for seconds at a time (measured: writes of up
+  // to 1.9 s instead of ~3 ms), so the same code took 20 s or over 180 s. The
+  // test's checks are unchanged; only how long it may take.
+  const PAGING_TEST_TIMEOUT_MS = 10 * 60 * 1000;
   test('2,000 rows paged with limit 500: each exactly once, with steady server memory', async () => {
     const start = (await owner.pull(business)).body.watermark;
     for (let i = 0; i < 10; i += 1) {
@@ -494,9 +537,9 @@ describe('pulls', () => {
       peak = Math.max(peak, process.memoryUsage().heapUsed);
     }
     expect(peak - baseline).toBeLessThan(64 * 1024 * 1024);
-  });
+  }, PAGING_TEST_TIMEOUT_MS);
 
-  test('role filtering for every row type that exists: owner everything with cost, manager and associate no team, no phones, no cost; associates only the stock-rule fields', async () => {
+  test('role filtering for every row type that exists: owner everything with cost; manager team names only (teamMember), no team list, no phones, no cost; associates no team at all and only the stock-rule fields', async () => {
     const manager = (await staffPhone(owner, business, 'manager')).phone;
     const associate = (await staffPhone(owner, business, 'associate')).phone;
     // Pulls everything from 0, page by page.
@@ -518,12 +561,16 @@ describe('pulls', () => {
     ]);
     const types = (rows) => new Set(rows.map((r) => r.type));
     const ownerRows = await allRows(owner);
-    expect(types(ownerRows)).toEqual(new Set(['settings', 'location', 'membership', 'device', 'product', 'size', 'stockMovement', 'stockCount', 'sale', 'customer', 'repayment']));
+    expect(types(ownerRows)).toEqual(new Set(['settings', 'location', 'membership', 'device', 'teamMember', 'product', 'size', 'stockMovement', 'stockCount', 'sale', 'customer', 'repayment', 'correction']));
     expect(ownerRows.filter((r) => r.type === 'product' || r.type === 'size').every((r) => 'costMinor' in r.data)).toBe(true);
     for (const phone of [manager, associate]) {
       const rows = await allRows(phone);
       // Associates see no one else's sales (this one made none); managers see them all.
-      expect(types(rows)).toEqual(new Set(['settings', 'location', 'product', 'size', 'stockMovement', 'stockCount', 'customer', ...(phone === manager ? ['sale', 'repayment'] : [])]));
+      // (Corrections: this associate made no sales and recorded none, so gets none.)
+      expect(types(rows)).toEqual(new Set(['settings', 'location', 'product', 'size', 'stockMovement', 'stockCount', 'customer', ...(phone === manager ? ['sale', 'repayment', 'teamMember', 'correction'] : [])]));
+      rows.filter((r) => r.type === 'correction').forEach((r) => r.data.items.forEach((i) => expect(i).not.toHaveProperty('unitCostMinor')));
+      // A manager's team rows are names only: never a phone number or email.
+      for (const r of rows.filter((x) => x.type === 'teamMember')) expect(Object.keys(r.data).sort()).toEqual(['active', 'name', 'role', 'userId']);
       if (phone === manager) rows.filter((r) => r.type === 'sale').forEach((r) => r.data.items.forEach((i) => expect(i).not.toHaveProperty('unitCostMinor')));
       expect(rows.some((r) => 'costMinor' in r.data)).toBe(false);
       const stockFields = rows.filter((r) => r.type === 'stockMovement').flatMap((r) => Object.keys(r.data));

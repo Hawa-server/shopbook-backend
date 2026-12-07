@@ -20,7 +20,7 @@ const locale = require('../../locale');
 const { dateIn } = require('../../lib/time');
 const debtLots = require('../../services/debtLots');
 const { flagsFor } = require('../../services/saleView');
-const { insertNew, clockSkew, registerReceipt, markMoneyRecorded, updateDebts, lockCustomer } = require('./common');
+const { insertNew, clockSkew, registerReceipt, markMoneyRecorded, updateDebts, lockCustomer, closedWhenArrived } = require('./common');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const id = () => z.string().trim().toLowerCase().regex(UUID, 'Must be an ID made with crypto.randomUUID().');
@@ -87,10 +87,15 @@ const repaymentSchema = z.union([
 async function repaymentHandler(ctx, p) {
   const at = new Date(p.recordedAt);
   const flags = { overpaid: false, methodDisabled: false, clockSkew: clockSkew(ctx, at) };
+  // BE12: arrived after its day was closed (any shop: repayments have none).
+  // Read only AFTER the customer is locked: the first plain read fixes the
+  // transaction's snapshot, and the debt rebuild must see every committed record.
+  const closedDay = () => closedWhenArrived(ctx, dateIn(ctx.business.timezone, at.getTime()), null);
 
   if (p.correctsRepaymentId) {
     allow(ctx, ['owner', 'manager'], 'correct repayments');
     const original = await originalFor(ctx, 'Repayment', 'correctsRepaymentId', p.correctsRepaymentId, p.customerId);
+    flags.afterDayClose = await closedDay();
     await registerReceipt(ctx, p.receiptNumber, 'repayment', p.repaymentId);
     await insertReversal(ctx, 'Repayment', {
       id: p.repaymentId, customerId: original.customerId, deviceId: ctx.device.id, receiptNumber: p.receiptNumber,
@@ -104,6 +109,7 @@ async function repaymentHandler(ctx, p) {
   }
 
   const customer = await lockCustomer(ctx, p.customerId);
+  flags.afterDayClose = await closedDay();
   if (!Object.hasOwn(locale.PAYMENT_METHODS, p.method)) {
     ctx.reject('PAYMENT_METHOD_UNKNOWN', 'Unknown payment method.', { method: 'Unknown payment method.' });
   }

@@ -16,8 +16,9 @@ const db = require('../../src/db');
 const { testPhone } = require('./testPhone');
 const { TERMS_VERSION } = require('../../src/legal');
 
-// Every table, children first. Updated as migrations add tables.
-const TABLES = ['DebtAllocation', 'CreditLot', 'DebtLot', 'Repayment', 'DebtWriteOff', 'OpeningDebt', 'SalePayment', 'SaleItem', 'Sale', 'Customer', 'StockCount', 'StockMovement', 'PriceVersion', 'ProductSize', 'Product', 'ReceiptNumber', 'ProcessedOperation', 'SyncSequence', 'DeviceRequestNonce', 'DeviceChallenge', 'Device', 'ChangeLog', 'EmailToken', 'Membership', 'Location', 'BusinessSettings', 'Business', 'User'];
+// Every table, children first. Updated as migrations add tables (resetDatabase
+// refuses to run if the database has a table that isn't listed here).
+const TABLES = ['SupportAction', 'DayCloseLine', 'DayClose', 'Expense', 'ExpenseCategory', 'CorrectionItem', 'Correction', 'CustomerReminder', 'Photo', 'DebtAllocation', 'CreditLot', 'DebtLot', 'Repayment', 'DebtWriteOff', 'OpeningDebt', 'SalePayment', 'SaleItem', 'Sale', 'Customer', 'StockCount', 'StockMovement', 'PriceVersion', 'ProductSize', 'Product', 'ReceiptNumber', 'ProcessedOperation', 'SyncSequence', 'DeviceRequestNonce', 'DeviceChallenge', 'Device', 'ChangeLog', 'EmailToken', 'Membership', 'Location', 'BusinessSettings', 'Business', 'User'];
 
 // Empties every table in the test database.
 async function resetDatabase() {
@@ -26,6 +27,11 @@ async function resetDatabase() {
     throw new Error('resetDatabase refuses: this is not the test database.');
   }
   const sequelize = db.getSequelize();
+  // A table missing from TABLES would keep rows from one test file to the
+  // next (BE13 found this): refuse, naming it.
+  const [found] = await sequelize.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME <> 'SequelizeMeta'");
+  const missing = found.map((t) => t.name).filter((name) => !TABLES.includes(name));
+  if (missing.length > 0) throw new Error(`resetDatabase: add these tables to TABLES in tests/helpers/dbApp.js: ${missing.join(', ')}`);
   await sequelize.query('SET FOREIGN_KEY_CHECKS = 0');
   for (const table of TABLES) await sequelize.query(`TRUNCATE TABLE \`${table}\``);
   await sequelize.query('SET FOREIGN_KEY_CHECKS = 1');

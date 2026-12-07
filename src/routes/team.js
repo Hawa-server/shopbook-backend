@@ -19,7 +19,8 @@ const { parseBody, fieldError, fieldRules } = require('../lib/validation');
 const { normalizePhone } = require('../lib/phone');
 const { hashPassword, generateTemporaryPassword } = require('../lib/passwords');
 const { requireSession } = require('../lib/session');
-const { requireAuth, requireRole } = require('../middleware/requireAuth');
+const { requireAuth, requireRole, requireRealBusiness } = require('../middleware/requireAuth');
+const practiceTeam = require('../services/practiceTeam');
 const { requireDevice } = require('../middleware/requireDevice');
 const devices = require('../services/devices');
 const { stampSequence } = require('../sync/runOperation');
@@ -86,6 +87,12 @@ function logChange(s, transaction, { membershipId, changedBy, changedAt, before 
 // (phones pull them again). ALWAYS the last step of the transaction.
 function stampLast(models, transaction, req, rows) {
   return stampSequence(models, transaction, req.business.id, rows);
+}
+
+// Copies one person's place in the team to the practice shop (BE16). After
+// stampLast: it takes the practice shop's own sequence numbers.
+function copyToPractice(models, transaction, req, userId, now) {
+  return practiceTeam.copyMember(models, transaction, { businessId: req.business.id, userId, changedBy: req.user.id, now });
 }
 
 // Applies `changes` to one membership of this business through scoped().
@@ -157,6 +164,7 @@ function addMember(deps) {
     let outcome;
     try {
       outcome = await deps.runTransaction(async (transaction) => {
+        await practiceTeam.takeTurn(models, transaction, req.business.id); // first (BE16)
         const log = (membershipId, after, before = null) => logChange(s, transaction, {
           membershipId, changedBy: req.user.id, changedAt: now, before, after,
         });
@@ -200,6 +208,7 @@ function addMember(deps) {
           ? await accounts.issueEmailToken(models, transaction, { userId: user.id, purpose: 'confirm_email', email: body.email, now })
           : null;
         await stampLast(models, transaction, req, [{ model: 'Membership', where: { id: membershipId } }]);
+        await copyToPractice(models, transaction, req, user.id, now);
         return { membership, invited: false, token };
       });
     } catch (err) {
@@ -230,6 +239,7 @@ function changeRole(deps) {
     const now = new Date(deps.now());
     const s = scoped(req, models);
     const member = await deps.runTransaction(async (transaction) => {
+      await practiceTeam.takeTurn(models, transaction, req.business.id); // first (BE16)
       const m = await findMemberOrNotFound(s, models, req.params.membershipId, transaction);
       refuseOwnerRow(m);
       if (m.removedAt) throw new AppError(409, 'MEMBER_REMOVED', 'This person is no longer in your team.');
@@ -238,6 +248,7 @@ function changeRole(deps) {
       await logChange(s, transaction, { membershipId: m.id, changedBy: req.user.id, changedAt: now, before: { role: m.role }, after: { role: body.role } });
       const changed = await findMemberOrNotFound(s, models, m.id, transaction);
       await stampLast(models, transaction, req, [{ model: 'Membership', where: { id: m.id } }]);
+      await copyToPractice(models, transaction, req, m.userId, now);
       return changed;
     });
     res.json({ member: memberView(member) });
@@ -286,6 +297,7 @@ function removeMember(deps) {
     const now = new Date(deps.now());
     const s = scoped(req, models);
     const member = await deps.runTransaction(async (transaction) => {
+      await practiceTeam.takeTurn(models, transaction, req.business.id); // first (BE16)
       const m = await findMemberOrNotFound(s, models, req.params.membershipId, transaction);
       refuseOwnerRow(m);
       if (m.removedAt) throw new AppError(409, 'MEMBER_REMOVED', 'This person is no longer in your team.');
@@ -302,6 +314,7 @@ function removeMember(deps) {
         { model: 'Membership', where: { id: m.id } },
         ...revoked.map((id) => ({ model: 'Device', where: { id } })),
       ]);
+      await copyToPractice(models, transaction, req, m.userId, now);
       return removed;
     });
     res.json({ member: memberView(member) });
@@ -316,10 +329,10 @@ const ownerOnly = (d) => [requireSession(d), requireAuth(d), requireDevice(d), r
 
 const teamRoutes = [
   { method: 'GET', path: '/api/team', business: true, signed: true, build: (d) => [...ownerOnly(d), listTeam(d)] },
-  { method: 'POST', path: '/api/team', business: true, signed: true, build: (d) => [...ownerOnly(d), addMember(d)] },
-  { method: 'PATCH', path: '/api/team/:membershipId', business: true, signed: true, build: (d) => [...ownerOnly(d), changeRole(d)] },
-  { method: 'POST', path: '/api/team/:membershipId/reset-password', business: true, signed: true, build: (d) => [...ownerOnly(d), resetPassword(d)] },
-  { method: 'DELETE', path: '/api/team/:membershipId', business: true, signed: true, build: (d) => [...ownerOnly(d), removeMember(d)] },
+  { method: 'POST', path: '/api/team', business: true, signed: true, build: (d) => [...ownerOnly(d), requireRealBusiness, addMember(d)] },
+  { method: 'PATCH', path: '/api/team/:membershipId', business: true, signed: true, build: (d) => [...ownerOnly(d), requireRealBusiness, changeRole(d)] },
+  { method: 'POST', path: '/api/team/:membershipId/reset-password', business: true, signed: true, build: (d) => [...ownerOnly(d), requireRealBusiness, resetPassword(d)] },
+  { method: 'DELETE', path: '/api/team/:membershipId', business: true, signed: true, build: (d) => [...ownerOnly(d), requireRealBusiness, removeMember(d)] },
 ];
 
 module.exports = { teamRoutes, memberView, statusOf };

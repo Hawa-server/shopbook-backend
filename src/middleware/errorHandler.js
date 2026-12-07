@@ -2,7 +2,8 @@
 // the error handler that turns anything thrown into the one error format,
 // { "error": { "code", "message", "fields"? } }. No stack trace, SQL or secret
 // ever reaches the client; unexpected errors get a reference (the request ID)
-// that points to the full details in the server's logs.
+// that points to the full details in the server's logs, and is reported to
+// Sentry (BE17) with only safe tags (see src/lib/monitoring.js).
 
 const { AppError } = require('../lib/errors');
 const { describeError } = require('../lib/logger');
@@ -30,7 +31,7 @@ function fromBodyParserError(err) {
 // Express error handler (it has four arguments, which is how Express knows).
 // Expected errors (AppError) are answered as they are; anything else is a bug
 // or an outage: logged in full on the server, answered with a plain 500.
-function errorHandler({ logger }) {
+function errorHandler({ logger, monitor }) {
   return function handleError(err, req, res, next) {
     if (res.headersSent) return next(err);
 
@@ -41,6 +42,10 @@ function errorHandler({ logger }) {
     }
 
     logger.error('unexpected_error', { requestId: req.id, path: req.originalUrl.split('?')[0], ...describeError(err) });
+    monitor?.captureError(err, {
+      kind: 'unexpected_error', requestId: req.id, route: req.route?.path ?? '(none)', method: req.method, status: 500,
+      userId: req.user?.id, businessId: req.business?.id, deviceId: req.device?.id,
+    });
     const internal = new AppError(500, 'INTERNAL_ERROR', `Something went wrong. Reference: ${req.id}`);
     return res.status(500).json(internal.toBody());
   };

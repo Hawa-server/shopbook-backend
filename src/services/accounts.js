@@ -2,6 +2,7 @@
 // typed to sign in, the "me" answer, one-time email tokens, and turning the
 // database's "already taken" errors into clear answers.
 
+const { dateIn } = require('../lib/time');
 const { randomUUID } = require('node:crypto');
 const { Op } = require('sequelize');
 const { AppError } = require('../lib/errors');
@@ -10,6 +11,7 @@ const locale = require('../locale');
 const { createToken, hashToken, sameHash } = require('../lib/tokens');
 const { TERMS_VERSION } = require('../legal');
 const { recordChange } = require('./changeLog');
+const practiceTeam = require('./practiceTeam');
 const { startSequence, stampSequence } = require('../sync/runOperation');
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -64,7 +66,11 @@ async function buildMe(models, user) {
       name: m.business.settings?.businessName ?? '',
       role: m.role,
       isPractice: m.business.isPractice,
+      practiceNumber: m.business.isPractice ? m.business.practiceNumber : null, // BE16: sent with every practice sync
       status: m.business.status,
+      // BE15: the day the business will be deleted (business date), while closing.
+      closesOn: m.business.status === 'closing' && m.business.closeRequestedAt
+        ? dateIn(m.business.timezone, new Date(m.business.closeRequestedAt).getTime() + 30 * 24 * 60 * 60 * 1000) : null,
       // Locale facts, so the phone formats money, dates and phone numbers itself.
       country: m.business.country,
       currency: locale.currencyForPhone(m.business.currency),
@@ -135,6 +141,7 @@ async function createBusinessWithOwner(models, transaction, { owner, businessNam
 // name); decline ends it. Recorded in that business's ChangeLog.
 // Returns false if there's no such pending invitation for this person.
 async function answerInvitation(models, transaction, { membershipId, userId, answer, now }) {
+  await practiceTeam.takeTurnForInvitation(models, transaction, { membershipId, userId }); // first (BE16)
   const m = await models.Membership.findOne({
     where: { id: membershipId, userId, isActive: false, removedAt: null },
     transaction,
@@ -147,6 +154,7 @@ async function answerInvitation(models, transaction, { membershipId, userId, ans
     before: { status: 'invited', role: m.role }, after: { status: answer === 'accept' ? 'active' : 'declined' },
   });
   await stampSequence(models, transaction, m.businessId, [{ model: 'Membership', where: { id: m.id } }]);
+  await practiceTeam.copyMember(models, transaction, { businessId: m.businessId, userId, changedBy: userId, now });
   return true;
 }
 

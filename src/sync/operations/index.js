@@ -10,6 +10,10 @@ const { stockCreate, stockCountCreate } = require('./stock');
 const { saleCreate } = require('./sales');
 const { customerUpsert } = require('./customers');
 const { repaymentCreate, debtWriteOffCreate, openingDebtCreate } = require('./debts');
+const { reminderRecord } = require('./reminders');
+const { correctionCreate } = require('./corrections');
+const { expenseCategoryUpsert, expenseCreate } = require('./expenses');
+const { dayCloseCreate } = require('./dayCloses');
 
 const operations = Object.freeze({
   'settings.update': settingsUpdate,
@@ -22,6 +26,11 @@ const operations = Object.freeze({
   'repayment.create': repaymentCreate,
   'debtWriteOff.create': debtWriteOffCreate,
   'openingDebt.create': openingDebtCreate,
+  'reminder.record': reminderRecord,
+  'correction.create': correctionCreate,
+  'expenseCategory.upsert': expenseCategoryUpsert,
+  'expense.create': expenseCreate,
+  'dayClose.create': dayCloseCreate,
 });
 
 module.exports = { operations };

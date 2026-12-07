@@ -10,6 +10,7 @@ const { createAuthLimiters } = require('./routes/limiters');
 const { createEmailSender } = require('./lib/email');
 const { createPhotoStorage } = require('./lib/photoStorage');
 const { createBackgroundRunner } = require('./lib/background');
+const { NO_MONITOR } = require('./lib/monitoring');
 const db = require('./db');
 const { requestId } = require('./middleware/requestId');
 const { requestLog } = require('./middleware/requestLog');
@@ -27,18 +28,20 @@ function keepRawBody(req, res, buf) {
 
 // Makes the app. `config` comes from parseEnv; `checkDatabase` and `logger`
 // are passed in so tests can replace them; `routes` defaults to the registry.
-// The rest are the routes' shared helpers, each replaceable in tests: the
+// `monitor` reports unexpected errors to Sentry (BE17; does nothing when
+// Sentry is off). The rest are the routes' shared helpers, each replaceable in tests: the
 // email sender, the photo storage (BE6.5), the rate limiters, background work, the database (models and
 // runTransaction) and the clock (`now`, milliseconds).
 function createApp({
   config,
   checkDatabase,
   logger,
+  monitor = NO_MONITOR,
   routes = defaultRoutes,
-  email = createEmailSender({ config, logger }),
+  email = createEmailSender({ config, logger, monitor }),
   photoStorage = createPhotoStorage(config),
   limiters = createAuthLimiters(),
-  background = createBackgroundRunner({ logger }),
+  background = createBackgroundRunner({ logger, monitor }),
   getModels = db.getModels,
   runTransaction = db.runTransaction,
   now = Date.now,
@@ -77,7 +80,7 @@ function createApp({
   }
 
   app.use(notFound);
-  app.use(errorHandler({ logger }));
+  app.use(errorHandler({ logger, monitor }));
 
   app.locals.deps = deps; // lets tests reach the email outbox, photo storage, limiters and background work
   return app;

@@ -15,8 +15,9 @@
 // reach outside the business's folder.
 //
 // remove() is called ONLY by the approved clean-up rule
-// (src/services/housekeeping.js) and, later, deleteBusinessData; a code-rule
-// test checks that.
+// (src/services/housekeeping.js) and deleteBusinessData; removeBusiness()
+// (every file under <businessId>/, BE15) ONLY by deleteBusinessData. A
+// code-rule test checks both.
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -24,9 +25,17 @@ const { AwsClient } = require('aws4fetch');
 
 const KEY = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f]{64}$/;
 
+const BUSINESS = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 // Refuses a key that isn't exactly <uuid>/<uuid>/<sha256> (a programming mistake).
 function checkKey(key) {
   if (!KEY.test(key)) throw new Error('photoStorage: invalid key');
+}
+
+// Refuses a business ID that isn't a lower-case UUID, so removeBusiness can
+// never be pointed at the whole bucket (an empty prefix) or outside it.
+function checkBusiness(businessId) {
+  if (!BUSINESS.test(businessId ?? '')) throw new Error('photoStorage: invalid business ID');
 }
 
 // In memory (tests). `failNextPut` / `failNextGet` make the next call fail,
@@ -51,6 +60,13 @@ function memoryStorage() {
     async remove(key) {
       checkKey(key);
       objects.delete(key);
+    },
+    // Every file of one business; returns how many were removed.
+    async removeBusiness(businessId) {
+      checkBusiness(businessId);
+      const keys = [...objects.keys()].filter((k) => k.startsWith(`${businessId}/`));
+      keys.forEach((k) => objects.delete(k));
+      return keys.length;
     },
   };
 }
@@ -83,6 +99,20 @@ function diskStorage(root) {
       await fs.rm(file, { force: true });
       await fs.rm(`${file}.type`, { force: true });
     },
+    // The business's whole folder; returns how many photos were in it.
+    async removeBusiness(businessId) {
+      checkBusiness(businessId);
+      const folder = path.join(root, businessId);
+      let count = 0;
+      try {
+        const entries = await fs.readdir(folder, { recursive: true });
+        count = entries.filter((e) => /[0-9a-f]{64}$/.test(e)).length;
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      await fs.rm(folder, { recursive: true, force: true });
+      return count;
+    },
   };
 }
 
@@ -114,6 +144,30 @@ function r2Storage({ accountId, accessKeyId, secretAccessKey, bucket }, fetchImp
       checkKey(key);
       const res = await send('DELETE', key);
       if (!res.ok && res.status !== 404) throw new Error(`R2 delete failed (HTTP ${res.status})`);
+    },
+    // Lists every object under <businessId>/ (S3 ListObjectsV2, 1,000 a page)
+    // and deletes each one; returns how many were removed. Keys that don't
+    // have the photo shape are refused (and stop the purge) rather than skipped.
+    async removeBusiness(businessId) {
+      checkBusiness(businessId);
+      let removed = 0;
+      let token = null;
+      do {
+        const query = `list-type=2&prefix=${encodeURIComponent(`${businessId}/`)}${token ? `&continuation-token=${encodeURIComponent(token)}` : ''}`;
+        const signed = await client.sign(`${base}?${query}`, { method: 'GET' });
+        const res = await fetchImpl(signed, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) throw new Error(`R2 list failed (HTTP ${res.status})`);
+        const xml = await res.text();
+        const keys = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]);
+        for (const key of keys) {
+          checkKey(key);
+          const del = await send('DELETE', key);
+          if (!del.ok && del.status !== 404) throw new Error(`R2 delete failed (HTTP ${del.status})`);
+          removed += 1;
+        }
+        token = /<IsTruncated>true<\/IsTruncated>/.test(xml) ? (/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1] ?? null) : null;
+      } while (token);
+      return removed;
     },
   };
 }

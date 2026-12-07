@@ -9,6 +9,9 @@
 //   { kind, id, effectiveAt, recordedAt, amountMinor }      kinds below
 //   return (BE10): { kind: 'return', id, effectiveAt, recordedAt, saleId,
 //                    debtReducedMinor, keptAsCreditMinor }
+//   exchange_credit (BE10): also carries `saleId` (the sale it exchanged
+//                    from): that debt belongs to the sale, so a later return
+//                    of the goods takes it off first (owner's decision, 25 Nov 2026)
 //
 // The order is ONLY from values on the records: (effectiveAt, recordedAt,
 // kindRank, id), never arrival order or serverSeq, so the same records in
@@ -42,7 +45,7 @@ const byKey = (a, b) => (a.orderKey < b.orderKey ? -1 : a.orderKey > b.orderKey 
 // the "first open" pointers only move forward: paying the oldest debt first
 // never has to look at the closed ones again, however long the history.
 function emptyState(businessId) {
-  return { businessId, debtLots: [], creditLots: [], allocations: [], firstOpenDebt: 0, firstOpenCredit: 0, lotOfSale: new Map() };
+  return { businessId, debtLots: [], creditLots: [], allocations: [], firstOpenDebt: 0, firstOpenCredit: 0, lotsOfSale: new Map() };
 }
 
 // Moves the pointers past lots that are paid off / credits that are used up.
@@ -55,9 +58,21 @@ function advance(state) {
 function withLots(state, debtLots, creditLots) {
   state.debtLots.push(...[...debtLots].sort(byKey));
   state.creditLots.push(...[...creditLots].sort(byKey));
-  for (const lot of state.debtLots) if (lot.sourceType === 'credit_sale') state.lotOfSale.set(lot.sourceId, lot);
+  for (const lot of state.debtLots) {
+    const saleId = lot.sourceType === 'credit_sale' ? lot.sourceId : lot.saleId; // exchange credit: its sale, given by the loader
+    if (saleId) addLotOfSale(state, saleId, lot);
+  }
   advance(state);
   return state;
+}
+
+// Remembers that a debt lot belongs to a sale, keeping each sale's lots in
+// order (oldest first), so a return reduces them oldest first.
+function addLotOfSale(state, saleId, lot) {
+  const lots = state.lotsOfSale.get(saleId) ?? [];
+  lots.push(lot);
+  lots.sort(byKey);
+  state.lotsOfSale.set(saleId, lots);
 }
 
 // Adds one allocation (a reduction of one debt lot by one source).
@@ -95,8 +110,9 @@ function payOldestFirst(state, amount, sourceType, sourceId, orderKey) {
 // Applies ONE event to the state (the events must come in order). This one
 // function is both the full rebuild (applied to every event) and the
 // incremental path (applied to the newest event on top of the stored lots).
-function apply(state, e) {
-  const orderKey = orderKeyOf(e);
+// `orderKey` may be passed when the caller already worked it out (the full
+// rebuild sorts by it first), so it's built once per event, not twice.
+function apply(state, e, orderKey = orderKeyOf(e)) {
   if (DEBT_KINDS.has(e.kind)) {
     // 1. A debt becomes a lot; any credit the customer has pays it, oldest credit first.
     const lot = {
@@ -104,7 +120,8 @@ function apply(state, e) {
       originalMinor: e.amountMinor, outstandingMinor: e.amountMinor, effectiveAt: new Date(e.effectiveAt), orderKey,
     };
     state.debtLots.push(lot);
-    if (e.kind === 'credit_sale') state.lotOfSale.set(e.id, lot);
+    if (e.kind === 'credit_sale') addLotOfSale(state, e.id, lot);
+    if (e.kind === 'exchange_credit' && e.saleId) addLotOfSale(state, e.saleId, lot);
     for (let i = state.firstOpenCredit; i < state.creditLots.length && lot.outstandingMinor > 0; i += 1) {
       const credit = state.creditLots[i];
       if (credit.remainingMinor === 0) continue;
@@ -114,11 +131,15 @@ function apply(state, e) {
     }
     advance(state);
   } else if (e.kind === 'return') {
-    // 2. (BE10) A return's debt part reduces ONLY its own sale's lot; the rest is credit.
-    const lot = state.lotOfSale.get(e.saleId);
-    const take = lot ? Math.min(lot.outstandingMinor, e.debtReducedMinor) : 0;
-    if (take > 0) allocate(state, lot, 'return_debt', e.id, take, orderKey);
-    addCredit(state, 'return_excess', e, e.debtReducedMinor - take, orderKey);
+    // 2. (BE10) A return's debt part reduces ONLY its own sale's debts (its
+    // credit part, then any exchange credit recorded against the sale), oldest
+    // first; the rest is credit.
+    let left = e.debtReducedMinor;
+    for (const lot of state.lotsOfSale.get(e.saleId) ?? []) {
+      const take = Math.min(lot.outstandingMinor, left);
+      if (take > 0) { allocate(state, lot, 'return_debt', e.id, take, orderKey); left -= take; }
+    }
+    addCredit(state, 'return_excess', e, left, orderKey);
     addCredit(state, 'return_kept_as_credit', e, e.keptAsCreditMinor ?? 0, orderKey); // 4.
     advance(state);
   } else {
@@ -143,8 +164,8 @@ function summary(state) {
 // The full rebuild: every event, in order, from an empty state.
 function rebuild(businessId, events) {
   const state = emptyState(businessId);
-  events.map((e) => ({ e, orderKey: orderKeyOf(e) })).sort(byKey).forEach(({ e }) => apply(state, e));
-  const { businessId: _b, firstOpenDebt, firstOpenCredit, lotOfSale, ...rows } = state; // eslint-disable-line no-unused-vars
+  events.map((e) => ({ e, orderKey: orderKeyOf(e) })).sort(byKey).forEach(({ e, orderKey }) => apply(state, e, orderKey));
+  const { businessId: _b, firstOpenDebt, firstOpenCredit, lotsOfSale, ...rows } = state; // eslint-disable-line no-unused-vars
   return { ...rows, ...summary(state) };
 }
 

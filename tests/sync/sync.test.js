@@ -208,11 +208,11 @@ describe('push: temporary failures and the lock order', () => {
 });
 
 describe('pull', () => {
-  test('the owner gets settings, the shop, memberships and phones; a cursor returns only newer rows', async () => {
+  test('the owner gets settings, the shop, memberships, phones and team names; a cursor returns only newer rows', async () => {
     const o = await owner();
     const first = await pull(o);
     expect(first.status).toBe(200);
-    expect(new Set(first.body.rows.map((r) => r.type))).toEqual(new Set(['settings', 'location', 'membership', 'device']));
+    expect(new Set(first.body.rows.map((r) => r.type))).toEqual(new Set(['settings', 'location', 'membership', 'device', 'teamMember']));
     expect(first.body).toMatchObject({ hasMore: false, nextCursor: first.body.watermark });
     const seqs = first.body.rows.map((r) => r.serverSeq);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
@@ -263,14 +263,14 @@ describe('pull', () => {
     }
   });
 
-  test("an owner's business with settings, location, membership and device rows pulls with 200 on every page, from limit=1 up", async () => {
+  test("an owner's business with settings, location, membership, device and teamMember rows pulls with 200 on every page, from limit=1 up", async () => {
     // Regression (8 Nov 2026): every page that scanned rows answered 500 while
     // the code pulled a table the database didn't have yet (BE6 code before its migration).
     const o = await owner();
     await staff(o, 'manager'); // a second membership and device
     const full = await pull(o);
     expect(full.status).toBe(200);
-    expect(new Set(full.body.rows.map((r) => r.type))).toEqual(new Set(['settings', 'location', 'membership', 'device']));
+    expect(new Set(full.body.rows.map((r) => r.type))).toEqual(new Set(['settings', 'location', 'membership', 'device', 'teamMember']));
 
     for (const limit of [1, 2, 3, 500]) {
       const seen = [];
@@ -288,15 +288,56 @@ describe('pull', () => {
     expect([beyond.status, beyond.body.rows]).toEqual([200, []]);
   });
 
+  // "Who sees what": teamMember (names only) goes to the owner and managers,
+  // never to associates; it never carries a phone number or email; pending
+  // invitations are left out (the account's own name isn't shown before it
+  // accepts); a removed member's row comes again with active: false.
+  test('teamMember rows: owner and managers only, names only, no pending invitations; removal sends active: false', async () => {
+    const o = await owner();
+    const m = await staff(o, 'manager');
+    const a = await staff(o, 'associate');
+    const invitee = await signUpOwner(ctx.app, ctx.config, { name: 'Invited Person Realname' });
+    const invited = await o.phone.post('/api/team').set(biz(o.businessId)).send({ name: 'Typed By Owner', phone: invitee.body.phone, role: 'associate' });
+    expect(invited.body.member.status).toBe('invited');
+    const models = db.getModels();
+    const people = await models.Membership.findAll({ where: { businessId: o.businessId }, include: [{ model: models.User, as: 'user' }] });
+    const phones = people.map((p) => p.user.phone);
+    const emails = people.map((p) => p.user.email).filter(Boolean);
+
+    const teamOf = async (who, since = 0) => (await pull(who, since)).body.rows.filter((r) => r.type === 'teamMember').map((r) => r.data);
+    for (const who of [o, m]) {
+      const rows = await pull(who);
+      const team = rows.body.rows.filter((r) => r.type === 'teamMember').map((r) => r.data);
+      expect(team.map((t) => t.role).sort()).toEqual(['associate', 'manager', 'owner']);
+      for (const t of team) expect(Object.keys(t).sort()).toEqual(['active', 'name', 'role', 'userId']);
+      expect(team.every((t) => t.active === true && typeof t.name === 'string')).toBe(true);
+      const text = JSON.stringify(team);
+      for (const leak of [...phones, ...emails, 'Invited Person Realname', 'Typed By Owner', invitee.body.phone]) expect(text).not.toContain(leak);
+    }
+    // A manager gets no membership or device rows (the owner's team and phone lists).
+    expect(new Set((await pull(m)).body.rows.map((r) => r.type))).toEqual(new Set(['settings', 'location', 'teamMember']));
+    // An associate gets no teamMember rows at all.
+    expect((await pull(a)).body.rows.filter((r) => r.type === 'teamMember')).toEqual([]);
+
+    // Removing the associate: the manager's next pull has their row with active: false.
+    const before = (await pull(m)).body.nextCursor;
+    await o.phone.delete(`/api/team/${a.membershipId}`).set(biz(o.businessId));
+    const after = await teamOf(m, before);
+    expect(after).toEqual([expect.objectContaining({ role: 'associate', active: false })]);
+  });
+
   test('paging with a small limit returns every row exactly once', async () => {
     const o = await owner();
     for (let i = 0; i < 3; i += 1) await staff(o, 'associate');
-    const all = (await pull(o)).body.rows.map((r) => r.serverSeq);
+    // A row is identified by its type and number: the owner's membership and
+    // teamMember rows for one person share a serverSeq (same table row).
+    const key = (r) => `${r.type}:${r.serverSeq}`;
+    const all = (await pull(o)).body.rows.map(key);
     const paged = [];
     let cursor = 0;
     for (let guard = 0; guard < 50; guard += 1) {
       const page = await pull(o, cursor, 2);
-      paged.push(...page.body.rows.map((r) => r.serverSeq));
+      paged.push(...page.body.rows.map(key));
       cursor = page.body.nextCursor;
       if (!page.body.hasMore) break;
     }

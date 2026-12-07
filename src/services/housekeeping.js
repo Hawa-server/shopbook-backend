@@ -27,13 +27,24 @@ const HOUSEKEEPING_DELETES = Object.freeze([
 const PHOTO_UNUSED_DAYS = 30;
 const PHOTO_CLEANUP_BATCH = 20;
 
-// Deletes ONE device's expired nonces (they're useless after 10 minutes),
-// inside `transaction`. Nothing else is ever deleted here.
-function deleteExpiredNonces(models, transaction, { businessId, deviceId, now }) {
-  return models.DeviceRequestNonce.destroy({
-    where: { businessId, deviceId, expiresAt: { [Op.lt]: now } },
-    transaction,
+// Deletes ONE device's expired nonces (they're useless after 10 minutes).
+// Nothing else is ever deleted here. It reads which ones have expired first
+// (no locks), then deletes exactly those rows: deleting "everything older
+// than…" would also lock the space next to them, where another request from
+// the same phone is inserting its own. If the database is too busy, the next
+// request clears them instead: a clean-up never fails someone's request.
+async function deleteExpiredNonces({ models, runTransaction }, { businessId, deviceId, now }) {
+  const expired = await models.DeviceRequestNonce.findAll({
+    where: { businessId, deviceId, expiresAt: { [Op.lt]: now } }, attributes: ['nonce'], order: [['nonce', 'ASC']], limit: 500, raw: true,
   });
+  if (expired.length === 0) return;
+  try {
+    await runTransaction((transaction) => models.DeviceRequestNonce.destroy({
+      where: { businessId, deviceId, nonce: expired.map((row) => row.nonce) }, transaction,
+    }));
+  } catch (err) {
+    if (err.code !== 'TRY_AGAIN') throw err;
+  }
 }
 
 // The photo clean-up rule (BE6.5), run after an upload, for that business

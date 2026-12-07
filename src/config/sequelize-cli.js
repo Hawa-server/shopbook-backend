@@ -5,10 +5,10 @@
 // Migrations never touch photos, so the photo-storage check (the R2 values)
 // is skipped here; the server itself still requires them (BE6.5).
 
-const { getMigrationConfigOrExit } = require('./env');
+const { getToolConfigOrExit } = require('./env');
 const { buildDbOptions } = require('./database');
 
-const options = buildDbOptions(getMigrationConfigOrExit());
+const options = buildDbOptions(getToolConfigOrExit());
 
 // sequelize-cli looks up the block named after NODE_ENV; all three are the
 // same because the env file has already chosen the database.

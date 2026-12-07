@@ -44,6 +44,7 @@ function defineModels(sequelize) {
     status: { type: DataTypes.ENUM('active', 'closing'), allowNull: false, defaultValue: 'active' },
     isPractice: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     practiceForBusinessId: ref(true),
+    practiceNumber: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 1 }, // practice shops: +1 at every reset (BE16)
     closeRequestedAt: time(),
     closeRequestedBy: ref(true),
     createdAt: time(false),
@@ -328,6 +329,7 @@ function defineModels(sequelize) {
     creditLimitMinor: money(),
     balanceMinor: { type: DataTypes.BIGINT, allowNull: false, defaultValue: 0 },
     oldestUnpaidAt: time(),
+    remindersPausedUntil: { type: DataTypes.DATEONLY, allowNull: true }, // BE13 (Epic 5 AC8): no reminder before this business date
     version: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 1 },
     createdBy: ref(),
     updatedBy: ref(true),
@@ -335,6 +337,157 @@ function defineModels(sequelize) {
     createdAt: time(false),
     updatedAt: time(false),
   }, common);
+
+  // Corrections (BE10): PERMANENT records. A return (and, from Part B, an
+  // exchange) of ONE original sale, with its own receipt number. The
+  // settlement columns add up exactly (database CHECKs). Items are pulled
+  // inside the correction's own row, like a sale's lines.
+  const amountCol = () => ({ type: DataTypes.BIGINT, allowNull: false, defaultValue: 0 });
+  const Correction = sequelize.define('Correction', {
+    id,
+    businessId: ref(),
+    locationId: ref(),
+    deviceId: ref(),
+    receiptNumber: { type: DataTypes.STRING(20), allowNull: false },
+    originalSaleId: ref(),
+    originalSaleRecordedBy: ref(), // copied from the sale: an associate's pull includes corrections of their own sales
+    customerId: ref(true),
+    type: { type: DataTypes.ENUM('return', 'exchange'), allowNull: false },
+    reason: { type: DataTypes.ENUM('wrong_size', 'wrong_item', 'faulty', 'changed_mind', 'seller_mistake', 'other'), allowNull: false },
+    note: { type: DataTypes.STRING(200), allowNull: true },
+    valueInMinor: amountCol(),
+    valueOutMinor: amountCol(),
+    debtReducedMinor: amountCol(),
+    refundMinor: amountCol(),
+    refundMethod: { type: DataTypes.STRING(30), allowNull: true },
+    // How much of refundMinor was beyond the rules when it arrived (refundCheck);
+    // owner and manager only; null for corrections saved before it existed.
+    refundExcessMinor: money(),
+    keptAsCreditMinor: amountCol(),
+    noRefundMinor: amountCol(),
+    extraPaidMinor: amountCol(),
+    extraPaidMethod: { type: DataTypes.STRING(30), allowNull: true },
+    extraCreditMinor: amountCol(),
+    flags: { type: DataTypes.JSON, allowNull: false },
+    recordedBy: ref(),
+    recordedAt: time(false),
+    receivedAt: time(false),
+    serverSeq: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true },
+  }, { freezeTableName: true, timestamps: false });
+
+  // One item coming back (`in`, naming its exact sale line) or going out
+  // (`out`, Part B), with copies of its name, size and unit like a sale line.
+  const CorrectionItem = sequelize.define('CorrectionItem', {
+    id,
+    businessId: ref(),
+    correctionId: ref(),
+    direction: { type: DataTypes.ENUM('in', 'out'), allowNull: false },
+    originalSaleItemId: ref(true),
+    originalCorrectionItemId: ref(true), // BE10: or the exchange's going-out item it was (owner's decision, 25 Nov 2026)
+    productId: ref(),
+    sizeId: ref(true),
+    productName: { type: DataTypes.STRING(80), allowNull: false },
+    sizeLabel: { type: DataTypes.STRING(20), allowNull: true },
+    unit: { type: DataTypes.STRING(10), allowNull: false },
+    unitLabel: { type: DataTypes.STRING(20), allowNull: true },
+    unitScale: { type: DataTypes.TINYINT.UNSIGNED, allowNull: false },
+    quantityUnits: { type: DataTypes.INTEGER, allowNull: false },
+    priceMinor: { type: DataTypes.BIGINT, allowNull: false },
+    lineValueMinor: { type: DataTypes.BIGINT, allowNull: false },
+    priceNote: { type: DataTypes.STRING(200), allowNull: true },
+    condition: { type: DataTypes.ENUM('restock', 'damaged'), allowNull: true },
+    productVersion: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+    sizeVersion: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+    setPriceMinor: { type: DataTypes.BIGINT, allowNull: true },
+    unitCostMinor: { type: DataTypes.BIGINT, allowNull: true }, // owner only (Part B: items going out)
+  }, { freezeTableName: true, timestamps: false });
+
+  // Expense categories (BE11): an EDITABLE record (history in ChangeLog);
+  // never deleted, hidden with isActive. Same-name categories are allowed.
+  const ExpenseCategory = sequelize.define('ExpenseCategory', {
+    id,
+    businessId: ref(),
+    name: { type: DataTypes.STRING(60), allowNull: false },
+    nameNormalized: { type: DataTypes.STRING(60), allowNull: false },
+    isActive: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+    version: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 1 },
+    createdBy: ref(),
+    updatedBy: ref(true),
+    serverSeq: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true },
+    createdAt: time(false),
+    updatedAt: time(false),
+  }, common);
+
+  // An expense (BE11): a PERMANENT record. A wrong one is fixed with a
+  // REVERSAL (correctsExpenseId + reason). businessDate (set by the server)
+  // is the day it counts on: spentOn, else the day of recordedAt.
+  const Expense = sequelize.define('Expense', {
+    id,
+    businessId: ref(),
+    locationId: ref(),
+    deviceId: ref(),
+    categoryId: ref(true),
+    description: { type: DataTypes.STRING(200), allowNull: true },
+    amountMinor: money(false),
+    method: { type: DataTypes.STRING(30), allowNull: false },
+    spentOn: { type: DataTypes.DATEONLY, allowNull: true },
+    businessDate: { type: DataTypes.DATEONLY, allowNull: false },
+    correctsExpenseId: ref(true),
+    correctionReason: { type: DataTypes.STRING(200), allowNull: true },
+    flags: { type: DataTypes.JSON, allowNull: false },
+    recordedBy: ref(),
+    recordedAt: time(false),
+    receivedAt: time(false),
+    serverSeq: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true },
+  }, { freezeTableName: true, timestamps: false });
+
+  // A day close (BE12): a PERMANENT record. The latest close of a shop's
+  // day is the one in effect; closeNumber is given by the server under a
+  // lock. Its lines (one per payment method counted) are pulled inside it.
+  const DayClose = sequelize.define('DayClose', {
+    id,
+    businessId: ref(),
+    locationId: ref(),
+    deviceId: ref(),
+    businessDate: { type: DataTypes.DATEONLY, allowNull: false },
+    closeNumber: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
+    replacesDayCloseId: ref(true),
+    replaceReason: { type: DataTypes.STRING(200), allowNull: true },
+    startingCashMinor: money(), // "Change I started with" (cash only), or null
+    notes: { type: DataTypes.STRING(200), allowNull: true },
+    flags: { type: DataTypes.JSON, allowNull: false }, // set once: closedTwice, clockSkew
+    closedBy: ref(),
+    recordedAt: time(false),
+    receivedAt: time(false),
+    serverSeq: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true },
+  }, { freezeTableName: true, timestamps: false });
+
+  const DayCloseLine = sequelize.define('DayCloseLine', {
+    id,
+    businessId: ref(),
+    dayCloseId: ref(),
+    method: { type: DataTypes.STRING(30), allowNull: false },
+    expectedMinor: money(false), // what the PHONE expected when the person closed
+    countedMinor: money(false),
+    differenceReason: { type: DataTypes.ENUM('wrong_change', 'expense_not_recorded', 'counted_wrong', 'unknown', 'other'), allowNull: true },
+    differenceNote: { type: DataTypes.STRING(200), allowNull: true },
+  }, { freezeTableName: true, timestamps: false });
+
+  // A reminder the owner or a manager SENT (BE13): recorded when Send was
+  // tapped (delivery can't be confirmed). Insert only, never changed; not a
+  // money record. The reminder rule uses the latest one per customer.
+  const CustomerReminder = sequelize.define('CustomerReminder', {
+    id,
+    businessId: ref(),
+    customerId: ref(),
+    deviceId: ref(),
+    channel: { type: DataTypes.ENUM('whatsapp', 'sms'), allowNull: false },
+    flags: { type: DataTypes.JSON, allowNull: false },
+    recordedBy: ref(),
+    recordedAt: time(false),
+    receivedAt: time(false),
+    serverSeq: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true },
+  }, { freezeTableName: true, timestamps: false });
 
   // Sales (BE8): PERMANENT records. A sale's lines and payments are pulled
   // inside the sale's own row (they have no serverSeq of their own).
@@ -473,6 +626,19 @@ function defineModels(sequelize) {
     orderKey: { type: DataTypes.STRING(120), allowNull: false },
   }, { freezeTableName: true, timestamps: false });
 
+  // The support log (BE15): what a support script changed, to which business,
+  // who ran it and why. Not a business table: it outlives a purged business.
+  const SupportAction = sequelize.define('SupportAction', {
+    id,
+    action: { type: DataTypes.STRING(40), allowNull: false },
+    businessId: { type: DataTypes.CHAR(36), allowNull: true },
+    userId: { type: DataTypes.CHAR(36), allowNull: true },
+    performedBy: { type: DataTypes.STRING(80), allowNull: false },
+    reason: { type: DataTypes.STRING(200), allowNull: false },
+    details: { type: DataTypes.JSON, allowNull: false },
+    createdAt: time(false),
+  }, { freezeTableName: true, timestamps: false });
+
   // Associations used to read a person's businesses with their names, and a
   // business's members with their accounts.
   Membership.belongsTo(Business, { foreignKey: 'businessId', as: 'business' });
@@ -481,12 +647,14 @@ function defineModels(sequelize) {
   Device.belongsTo(User, { foreignKey: 'userId', as: 'user' });
   Sale.hasMany(SaleItem, { foreignKey: 'saleId', as: 'items' });
   Sale.hasMany(SalePayment, { foreignKey: 'saleId', as: 'payments' });
+  Correction.hasMany(CorrectionItem, { foreignKey: 'correctionId', as: 'items' });
+  DayClose.hasMany(DayCloseLine, { foreignKey: 'dayCloseId', as: 'lines' });
 
   return {
     User, Business, BusinessSettings, Location, Membership, EmailToken, ChangeLog,
     Device, DeviceRequestNonce, DeviceChallenge, SyncSequence, ProcessedOperation, ReceiptNumber,
     Product, Photo, ProductSize, PriceVersion, StockMovement, StockCount, Customer, Sale, SaleItem, SalePayment,
-    Repayment, DebtWriteOff, OpeningDebt, DebtLot, CreditLot, DebtAllocation,
+    Repayment, DebtWriteOff, OpeningDebt, DebtLot, CreditLot, DebtAllocation, CustomerReminder, Correction, CorrectionItem, ExpenseCategory, Expense, DayClose, DayCloseLine, SupportAction,
   };
 }
 
@@ -494,20 +662,21 @@ function defineModels(sequelize) {
 // Route handlers reach them only through scoped() (src/services/scoped.js);
 // a test fails the build otherwise. Every later business table joins this list.
 const BUSINESS_MODELS = ['BusinessSettings', 'Location', 'Membership', 'ChangeLog', 'Device', 'DeviceRequestNonce', 'DeviceChallenge', 'ProcessedOperation', 'ReceiptNumber', 'Product', 'Photo', 'ProductSize', 'PriceVersion', 'StockMovement', 'StockCount', 'Customer', 'Sale', 'SaleItem', 'SalePayment',
-  'Repayment', 'DebtWriteOff', 'OpeningDebt', 'DebtLot', 'CreditLot', 'DebtAllocation'];
+  'Repayment', 'DebtWriteOff', 'OpeningDebt', 'DebtLot', 'CreditLot', 'DebtAllocation', 'CustomerReminder', 'Correction', 'CorrectionItem', 'ExpenseCategory', 'Expense', 'DayClose', 'DayCloseLine'];
 
 // The tables phones pull (each row has a serverSeq), and the pull row type of each.
 const SYNCED_MODELS = {
   BusinessSettings: 'settings', Location: 'location', Membership: 'membership', Device: 'device', Product: 'product', ProductSize: 'size',
   StockMovement: 'stockMovement', StockCount: 'stockCount', Customer: 'customer', Sale: 'sale',
-  Repayment: 'repayment', DebtWriteOff: 'debtWriteOff', OpeningDebt: 'openingDebt',
+  Repayment: 'repayment', DebtWriteOff: 'debtWriteOff', OpeningDebt: 'openingDebt', CustomerReminder: 'reminder', Correction: 'correction',
+  ExpenseCategory: 'expenseCategory', Expense: 'expense', DayClose: 'dayClose',
 };
 
 // Permanent records (sales, repayments, stock movements…): never updated or
 // deleted; scoped().update refuses every model listed here. PriceVersion
 // (BE6), stock movements and counts (BE7), sales with their lines and
 // payments (BE8).
-const PERMANENT_MODELS = ['PriceVersion', 'StockMovement', 'StockCount', 'Sale', 'SaleItem', 'SalePayment', 'Repayment', 'DebtWriteOff', 'OpeningDebt'];
+const PERMANENT_MODELS = ['PriceVersion', 'StockMovement', 'StockCount', 'Sale', 'SaleItem', 'SalePayment', 'Repayment', 'DebtWriteOff', 'OpeningDebt', 'CustomerReminder', 'Correction', 'CorrectionItem', 'Expense', 'DayClose', 'DayCloseLine'];
 
 // The worked-out debt tables (BE9): the ONLY business tables whose rows may
 // be deleted outside deleteBusinessData, and only by src/services/debtLots.js

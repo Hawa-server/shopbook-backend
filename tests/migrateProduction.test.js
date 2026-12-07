@@ -163,3 +163,41 @@ describe('photo storage and migrations', () => {
     }
   });
 });
+
+// The read-only consistency checks (scripts/check.js) never touch photos
+// either: they skip only the photo-storage check, and their database
+// connection uses that same config. Only command-line tools may use it.
+describe('photo storage and the other command-line tools', () => {
+  const { spawnSync } = require('node:child_process');
+  const ROOT = path.join(__dirname, '..');
+  const withoutR2 = Object.fromEntries(Object.entries(productionVars).filter(([key]) => !key.startsWith('R2_')));
+
+  test("scripts/check.js gets past the environment check without R2 values (and its database connection uses that config)", () => {
+    const code = [
+      "const { getToolConfigOrExit } = require('./src/config/env');",
+      'getToolConfigOrExit();',
+      "const { getConfig } = require('./src/config/env');",
+      "process.stdout.write(getConfig().NODE_ENV + ' ' + getConfig().DB_HOST);",
+    ].join('\n');
+    const result = spawnSync(process.execPath, ['-e', code], { cwd: ROOT, env: { PATH: process.env.PATH, ...withoutR2 }, encoding: 'utf8', timeout: 30000 });
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toBe('production mysql-example.aivencloud.test');
+    expect(fs.readFileSync(path.join(ROOT, 'scripts/check.js'), 'utf8')).toMatch(/getToolConfigOrExit\(\);/);
+  });
+
+  test('only the command-line tools use the relaxed check; the server and the photo-storage check use the full one', () => {
+    const users = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith('.js') && /getToolConfigOrExit\(\)/.test(fs.readFileSync(full, 'utf8'))) users.push(path.relative(ROOT, full));
+      }
+    };
+    walk(path.join(ROOT, 'src'));
+    walk(path.join(ROOT, 'scripts'));
+    expect(users.sort()).toEqual(['scripts/check.js', 'scripts/support/common.js', 'src/config/env.js', 'src/config/sequelize-cli.js'].map((p) => p.split('/').join(path.sep)).sort());
+    expect(fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8')).toMatch(/getConfigOrExit\(\)/);
+    expect(fs.readFileSync(path.join(ROOT, 'scripts/check-photo-storage.js'), 'utf8')).toMatch(/getConfigOrExit\(\)/);
+  });
+});

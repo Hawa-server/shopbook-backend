@@ -78,3 +78,46 @@ describe('keys', () => {
     }
   });
 });
+
+// BE15: deleteBusinessData removes a whole business's folder.
+describe('removeBusiness (a closed business, BE15)', () => {
+  const BUSINESS = `${'1'.repeat(8)}-1111-4111-8111-${'1'.repeat(12)}`;
+  const OTHER_KEY = `${'3'.repeat(8)}-3333-4333-8333-${'3'.repeat(12)}/${'2'.repeat(8)}-2222-4222-8222-${'2'.repeat(12)}/${'b'.repeat(64)}`;
+
+  test('R2: lists the business prefix page by page and deletes every file', async () => {
+    const key2 = KEY.replace(/a{64}$/, 'c'.repeat(64));
+    const { calls, fetchImpl } = fakeFetch([
+      new Response(`<ListBucketResult><Contents><Key>${KEY}</Key></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>tok+1</NextContinuationToken></ListBucketResult>`, { status: 200 }),
+      new Response(null, { status: 204 }),
+      new Response(`<ListBucketResult><Contents><Key>${key2}</Key></Contents><IsTruncated>false</IsTruncated></ListBucketResult>`, { status: 200 }),
+      new Response(null, { status: 204 }),
+    ]);
+    expect(await r2Storage(R2, fetchImpl).removeBusiness(BUSINESS)).toBe(2);
+    expect(calls.map((c) => c.method)).toEqual(['GET', 'DELETE', 'GET', 'DELETE']);
+    expect(calls[0].url).toBe(`https://${R2.accountId}.r2.cloudflarestorage.com/tabova-photos?list-type=2&prefix=${encodeURIComponent(`${BUSINESS}/`)}`);
+    expect(calls[2].url).toContain('continuation-token=tok%2B1');
+    expect(calls[3].url).toContain(key2);
+  });
+
+  test('refuses anything but one business ID (never the whole bucket)', async () => {
+    const storage = memoryStorage();
+    for (const bad of ['', '/', '*', 'abc', `${BUSINESS}/x`, null]) await expect(storage.removeBusiness(bad)).rejects.toThrow('invalid business ID');
+  });
+
+  test('memory and disk: only that business\'s files go', async () => {
+    const memory = memoryStorage();
+    await memory.put(KEY, BYTES, 'image/jpeg');
+    await memory.put(OTHER_KEY, BYTES, 'image/jpeg');
+    expect(await memory.removeBusiness(BUSINESS)).toBe(1);
+    expect([...memory.objects.keys()]).toEqual([OTHER_KEY]);
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'photos-'));
+    const disk = diskStorage(root);
+    await disk.put(KEY, BYTES, 'image/jpeg');
+    await disk.put(OTHER_KEY, BYTES, 'image/jpeg');
+    expect(await disk.removeBusiness(BUSINESS)).toBe(1);
+    expect(await disk.get(KEY)).toBeNull();
+    expect(await disk.get(OTHER_KEY)).not.toBeNull();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});

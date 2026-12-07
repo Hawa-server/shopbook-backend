@@ -104,7 +104,7 @@ function register(deps) {
     const s = scoped(req, models);
     const owner = await s.Membership.findOne({ where: { role: 'owner', isActive: true }, include: [{ model: models.User, as: 'user' }] });
     const settings = await s.BusinessSettings.findOne();
-    if (owner?.user?.email) {
+    if (owner?.user?.email && !req.business.isPractice) { // practice shops never send email (BE16)
       await deps.email.sendEmail({
         to: owner.user.email, template: 'device_added', language: owner.user.language, userId: owner.user.id,
         data: { name: owner.user.name, deviceName: device.name, personName: req.user.name, businessName: settings?.businessName ?? '' },

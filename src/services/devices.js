@@ -171,17 +171,18 @@ async function checkSignedRequest(deps, req) {
     throw errors.invalid();
   }
 
+  // The one-time number, on its own: its unique key refuses a second use.
   try {
-    await runTransaction(async (transaction) => {
-      await deleteExpiredNonces(models, transaction, { businessId: req.business.id, deviceId, now: new Date(now) });
-      await models.DeviceRequestNonce.create({
-        businessId: req.business.id, deviceId, nonce, expiresAt: new Date(now + NONCE_LIFETIME_MS),
-      }, { transaction });
-    });
+    await runTransaction((transaction) => models.DeviceRequestNonce.create({
+      businessId: req.business.id, deviceId, nonce, expiresAt: new Date(now + NONCE_LIFETIME_MS),
+    }, { transaction }));
   } catch (err) {
     if (err?.name === 'SequelizeUniqueConstraintError') throw errors.nonce();
     throw err;
   }
+  // Then this phone's expired numbers, separately: deleting them in the same
+  // transaction made two requests from one phone block each other (a deadlock).
+  await deleteExpiredNonces({ models, runTransaction }, { businessId: req.business.id, deviceId, now: new Date(now) });
 
   if (!device.lastSeenAt || now - device.lastSeenAt.getTime() >= LAST_SEEN_EVERY_MS) {
     await models.Device.update({ lastSeenAt: new Date(now) }, { where: { id: deviceId, businessId: req.business.id } });
@@ -218,5 +219,5 @@ async function countFailure(deps, models, device, now) {
 }
 
 module.exports = {
-  issueChallenge, registerDevice, revokeDevices, checkSignedRequest, touchLastSync, CODE_ALPHABET, CHALLENGE_LIFETIME_MS,
+  issueChallenge, pickDeviceCode, registerDevice, revokeDevices, checkSignedRequest, touchLastSync, CODE_ALPHABET, CHALLENGE_LIFETIME_MS,
 };

@@ -26,7 +26,8 @@ const locale = require('../../locale');
 const rule = require('../../services/saleRule');
 const stock = require('../../services/stock');
 const { flagsFor } = require('../../services/saleView');
-const { insertNew, clockSkew, registerReceipt, markMoneyRecorded, updateDebts, lockCustomer } = require('./common');
+const { insertNew, clockSkew, registerReceipt, markMoneyRecorded, updateDebts, lockCustomer, closedWhenArrived } = require('./common');
+const { dateIn } = require('../../lib/time');
 const debtLots = require('../../services/debtLots');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -80,7 +81,7 @@ const saleSchema = z.object({
 // The version a line names: its number, or the version an edit made on the
 // phone became (`editOpId`, from that operation's stored result). Unknown
 // or not this product/size: UNKNOWN_PRICE_VERSION.
-async function versionOf(ctx, { kind, entityId, version, editOpId, index }) {
+async function versionOf(ctx, { kind, entityId, version, editOpId, index, list = 'items' }) {
   if (version !== undefined) return version;
   const op = await ctx.s.ProcessedOperation.findOne({
     where: { opId: editOpId, type: `${kind}.upsert`, status: 'saved' }, transaction: ctx.transaction,
@@ -88,15 +89,15 @@ async function versionOf(ctx, { kind, entityId, version, editOpId, index }) {
   const result = op?.resultJson?.result;
   const resultId = kind === 'product' ? result?.productId : result?.sizeId;
   if (!result || resultId !== entityId) {
-    ctx.reject('UNKNOWN_PRICE_VERSION', 'This sale names a price change the server has not accepted.', { [`items.${index}.${kind}EditOpId`]: 'Unknown price change.' });
+    ctx.reject('UNKNOWN_PRICE_VERSION', 'This sale names a price change the server has not accepted.', { [`${list}.${index}.${kind}EditOpId`]: 'Unknown price change.' });
   }
   return result.version;
 }
 
 // The PriceVersion row of a product (sizeId null) or size at `version`.
-async function pricesAt(ctx, { productId, sizeId, version, index, kind }) {
+async function pricesAt(ctx, { productId, sizeId, version, index, kind, list = 'items' }) {
   const row = await ctx.s.PriceVersion.findOne({ where: { productId, sizeId: sizeId ?? null, version }, transaction: ctx.transaction });
-  if (!row) ctx.reject('UNKNOWN_PRICE_VERSION', 'This sale names a price version the server never issued.', { [`items.${index}.${kind}Version`]: 'Unknown price version.' });
+  if (!row) ctx.reject('UNKNOWN_PRICE_VERSION', 'This sale names a price version the server never issued.', { [`${list}.${index}.${kind}Version`]: 'Unknown price version.' });
   const n = (v) => (v === null ? null : Number(v));
   return { retailMinor: n(row.retailMinor), wholesaleMinor: n(row.wholesaleMinor), costMinor: n(row.costMinor) };
 }
@@ -104,7 +105,7 @@ async function pricesAt(ctx, { productId, sizeId, version, index, kind }) {
 // sale.create: one sale (every role).
 async function saleHandler(ctx, p) {
   const flags = {
-    belowZeroOnArrival: false, clockSkew: false, overCreditLimit: false, afterDayClose: false, // afterDayClose: day closes arrive in BE11
+    belowZeroOnArrival: false, clockSkew: false, overCreditLimit: false, afterDayClose: false,
     belowCost: false, olderPrice: false, roundedLine: false, methodDisabled: false,
   };
 
@@ -197,6 +198,7 @@ async function saleHandler(ctx, p) {
   // movement's ID is the line's ID, so the phone's own copy matches).
   const at = new Date(p.recordedAt);
   flags.clockSkew = clockSkew(ctx, at);
+  flags.afterDayClose = await closedWhenArrived(ctx, dateIn(ctx.business.timezone, at.getTime()), p.locationId); // BE12
   for (const line of lines) {
     const place = { productId: line.productId, sizeId: line.sizeId, locationId: p.locationId };
     const after = await stock.stockOnHand(ctx.s, ctx.transaction, place, {
@@ -243,4 +245,6 @@ async function saleHandler(ctx, p) {
 
 module.exports = {
   saleCreate: { roles: ['owner', 'manager', 'associate'], schema: saleSchema, handler: saleHandler },
+  // Shared with correction.create (BE10 exchanges): items going out are priced like a sale's.
+  versionOf, pricesAt,
 };

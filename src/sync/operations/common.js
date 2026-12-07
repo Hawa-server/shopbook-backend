@@ -41,6 +41,16 @@ async function updateDebts(ctx, customerId, event, { full = false } = {}) {
   return outcome;
 }
 
+// afterDayClose (BE12, Decision F-16): was the record's business day
+// already closed when it arrived? A plain read (no lock): the flag is set
+// once, when the record is saved. The day report doesn't rely on it: it
+// compares arrival times with the close's (GET /api/reports/day).
+// `locationId` null: any shop's close of that day (repayments have no shop).
+async function closedWhenArrived(ctx, businessDate, locationId) {
+  const where = { businessDate, ...(locationId ? { locationId } : {}) };
+  return Boolean(await ctx.s.DayClose.findOne({ where, attributes: ['id'], transaction: ctx.transaction }));
+}
+
 // Locks the customer (first in the lock order) or rejects NOT_FOUND.
 async function lockCustomer(ctx, customerId) {
   const [customer] = await ctx.lock('customer', 'Customer', { id: customerId });
@@ -48,4 +58,4 @@ async function lockCustomer(ctx, customerId) {
   return customer;
 }
 
-module.exports = { insertNew, clockSkew, registerReceipt, markMoneyRecorded, updateDebts, lockCustomer };
+module.exports = { insertNew, clockSkew, registerReceipt, markMoneyRecorded, updateDebts, lockCustomer, closedWhenArrived };

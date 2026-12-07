@@ -28,7 +28,9 @@ async function providerCode(response) {
 }
 
 // Makes the sender. `fetchImpl` and `print` can be replaced in tests.
-function createEmailSender({ config, logger, fetchImpl = fetch, print = (text) => process.stdout.write(text) }) {
+// A failed send is logged and reported to Sentry (`monitor`, BE17) with the
+// template name and user ID only.
+function createEmailSender({ config, logger, monitor, fetchImpl = fetch, print = (text) => process.stdout.write(text) }) {
   const sentInTests = [];
 
   // Sends one email. `to` is the address, `template` its name, `data` the
@@ -60,12 +62,14 @@ function createEmailSender({ config, logger, fetchImpl = fetch, print = (text) =
       });
       if (!response.ok) {
         logger.error('email_failed', { template, userId, httpStatus: response.status, providerCode: await providerCode(response) });
+        monitor?.captureMessage('email_failed', { kind: 'email_failed', template, userId, status: response.status });
         return false;
       }
       logger.info('email_sent', { template, userId });
       return true;
     } catch (err) {
       logger.error('email_failed', { template, userId, errorName: describeError(err).errorName });
+      monitor?.captureMessage('email_failed', { kind: 'email_failed', template, userId });
       return false;
     }
   }

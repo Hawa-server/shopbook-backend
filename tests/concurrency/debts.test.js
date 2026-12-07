@@ -1,5 +1,5 @@
-// test:concurrency (BE9): debt operations that hit the SAME customer at the
-// same moment from different phones, on a real MySQL database (never mocks).
+// test:concurrency (BE9, BE10, BE11, BE12): debt operations and returns that hit the SAME customer at the
+// same moment from different phones (and, BE12, two closes of the same day), on a real MySQL database (never mocks).
 // Each case runs 20 times; `npm run test:concurrency` runs the whole file
 // three times in a row. After every case the read-only checks must agree.
 
@@ -98,6 +98,87 @@ test(`two reversals of the same repayment at the same moment: one saved, one ALR
     const results = await Promise.all([one(owner, reverse(owner)), one(manager, reverse(manager))]);
     expect(results.map((r) => r.status === 'saved' ? 'saved' : r.error.code).sort()).toEqual(['ALREADY_REVERSED', 'saved']);
     expect(await balanceOf(c)).toBe(20000);
+  }
+  await checksAgree();
+});
+
+// ---- BE10: returns racing other records on the same sale ------------------
+
+// A credit sale to a new customer, returning its sale and line IDs.
+async function owingSale(pairs) {
+  const customerId = randomUUID();
+  await one(owner, op('customer.upsert', { customerId, baseVersion: null, fields: { name: 'Race return customer' } }));
+  const sale = creditSale(owner, customerId, pairs);
+  await one(owner, sale);
+  return { customerId, saleId: sale.payload.saleId, itemId: sale.payload.items[0].itemId };
+}
+// A return of `pairs` (GH₵ 100.00 each) taken entirely off the debt.
+const returnOp = (who, { customerId, saleId, itemId }, pairs = 1) => op('correction.create', {
+  correctionId: randomUUID(), type: 'return', receiptNumber: receipt(who), locationId, saleId, customerId, reason: 'wrong_size',
+  items: [{ itemId: randomUUID(), saleItemId: itemId, quantityUnits: pairs, priceMinor: 10000, condition: 'restock' }],
+  valueInMinor: pairs * 10000, debtReducedMinor: pairs * 10000, refundMinor: 0, refundMethod: null, keptAsCreditMinor: 0, noRefundMinor: 0, recordedAt: now(),
+});
+
+test(`two returns of the same sale line from two phones at the same moment: both saved, exactly one overReturn (×${REPEATS})`, async () => {
+  const { checkStock } = require('../../src/checks/stockChecks');
+  for (let i = 0; i < REPEATS; i += 1) {
+    const theSale = await owingSale(1);
+    const results = await Promise.all([one(owner, returnOp(owner, theSale)), one(manager, returnOp(manager, theSale))]);
+    expect(results.map((r) => r.status)).toEqual(['saved', 'saved']);
+    expect(results.filter((r) => r.result.flags.overReturn)).toHaveLength(1);
+    // The first takes the GH₵ 100.00 debt; the second finds none left: credit (the known gap, flagged).
+    expect(await balanceOf(theSale.customerId)).toBe(-10000);
+  }
+  await checksAgree();
+  expect(await checkStock(db.getSequelize())).toEqual([]);
+});
+
+test(`a return and a repayment on the same sale's debt at the same moment: both saved, the balance is the same either way (×${REPEATS})`, async () => {
+  for (let i = 0; i < REPEATS; i += 1) {
+    const theSale = await owingSale(2); // GH₵ 200.00 on credit
+    const results = await Promise.all([one(owner, returnOp(owner, theSale)), one(manager, repay(manager, theSale.customerId, 10000))]);
+    expect(results.map((r) => r.status)).toEqual(['saved', 'saved']);
+    expect(await balanceOf(theSale.customerId)).toBe(0);
+  }
+  await checksAgree();
+});
+
+// ---- BE11: two reversals of the same expense ----------------------------------
+
+test(`two reversals of the same expense at the same moment: one saved, one ALREADY_REVERSED (×${REPEATS})`, async () => {
+  for (let i = 0; i < REPEATS; i += 1) {
+    const expenseId = randomUUID();
+    await one(owner, op('expense.create', { expenseId, locationId, description: 'Porters', amountMinor: 2000, method: 'cash', recordedAt: now() }));
+    const reverse = () => op('expense.create', { expenseId: randomUUID(), locationId, correctsExpenseId: expenseId, correctionReason: 'Wrong amount', recordedAt: now() });
+    const results = await Promise.all([one(owner, reverse()), one(manager, reverse())]);
+    expect(results.map((r) => (r.status === 'saved' ? 'saved' : r.error.code)).sort()).toEqual(['ALREADY_REVERSED', 'saved']);
+    expect(await db.getModels().Expense.count({ where: { correctsExpenseId: expenseId } })).toBe(1);
+  }
+  await checksAgree();
+});
+
+// ---- BE12: two closes of the same day at the same moment ---------------------
+
+test(`two phones close the same day at the same moment: both kept, numbered one after the other, the second flagged (×${REPEATS})`, async () => {
+  const { dateIn } = require('../../src/lib/time');
+  // The server's own clock (this file's app keeps a fixed test clock): its today, and records made then.
+  const businessDate = dateIn('Africa/Accra', ctx.clock.now());
+  const closedAt = new Date(ctx.clock.now()).toISOString();
+  for (let i = 0; i < REPEATS; i += 1) {
+    const latest = await db.getModels().DayClose.findOne({ where: { businessId: owner.businessId, businessDate }, order: [['closeNumber', 'DESC']] });
+    const close = () => op('dayClose.create', {
+      dayCloseId: randomUUID(), locationId, businessDate, startingCashMinor: null,
+      lines: [{ method: 'cash', expectedMinor: 0, countedMinor: 0 }],
+      replacesDayCloseId: latest ? latest.id : null, replaceReason: latest ? 'Counted again' : null, recordedAt: closedAt,
+    });
+    const results = await Promise.all([one(owner, close()), one(manager, close())]);
+    expect(results.map((r) => r.status)).toEqual(['saved', 'saved']);
+    const numbers = results.map((r) => r.result.closeNumber).sort((a, b) => a - b);
+    const first = latest ? latest.closeNumber + 1 : 1;
+    expect(numbers).toEqual([first, first + 1]);
+    const second = results.find((r) => r.result.closeNumber === first + 1);
+    expect(second.result.flags.closedTwice).toBe(true);
+    expect(results.find((r) => r.result.closeNumber === first).result.flags.closedTwice).toBe(false);
   }
   await checksAgree();
 });

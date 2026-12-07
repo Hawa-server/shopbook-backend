@@ -1,5 +1,7 @@
 # Shop Book: App Plan (frontend project)
 
+> **Name (11 Nov 2026):** The product's name is **Tabova**. 'Shop Book' in these documents is the working name; internal names (`shopbook-<id>` databases, `STOREBOK_` folders) don't change.
+
 How to build the **phone app** for Shop Book: an installable web app (PWA) for Android phones that works fully offline and **syncs** with the server whenever there's data. The server has its own plan: `docs/server-plan.md`, which also holds the repository layout, the order of authority between documents, and the whole-project build order.
 
 **Working with Claude Code:** the frontend is its own project (`STOREBOK_FRONTEND`, its own Git repository); open Claude Code in its root folder for every FE task. All its rules are in that project's `CLAUDE.md`. It can't see the backend; `docs/api.md` is copied in by me after each backend task. Git and deployment are done by me; Claude Code writes no deployment instructions.
@@ -269,7 +271,7 @@ Requests go to `/api` on the app's own address. Locally the Vite proxy forwards 
 - **The API helper signs every business request:** it builds the text (method, path with query, SHA-256 of the exact body string it sends, device ID, business ID, timestamp, nonce, one per line), signs it with `crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, …)`, and adds `X-Device-Id`, `X-Signed-At`, `X-Nonce` (16 random bytes, `crypto.getRandomValues`) and `X-Signature`. The body is turned into a string **once**, and that same string is both hashed and sent.
 - **Clock:** every response's `X-Server-Time` updates a stored offset (server time − phone time); `X-Signed-At` uses phone time + offset. On `401 CLOCK_OUT_OF_RANGE`, update the offset from the answer and retry once.
 - **Key missing** (storage cleared, or `DEVICE_SIGNATURE_INVALID` after a reinstall): ask the person to sign in again, register as a new device, and tell the owner's phone list shows the old one to revoke.
-- **Content-Security-Policy** (in `vercel.json` headers): `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`. No inline scripts, no `dangerouslySetInnerHTML`, no scripts from other sites. This is what protects the signing key from injected code.
+- **Content-Security-Policy** (in `vercel.json` headers): `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`. No inline scripts, no `dangerouslySetInnerHTML`, no scripts from other sites. This is what protects the signing key from injected code.
 
 ---
 
@@ -309,7 +311,8 @@ This matches the server plan's **Who sees what** table, which is the one the ser
 | Refunds to check (`refundCheck`), counts to check (`countCheck`) | ✅ | ✅ | ❌ |
 | Reverse a repayment or a debt brought forward | ✅ | ✅ | ❌ |
 | Write off a debt, reverse a write-off | ✅ | ❌ (sees write-offs in a customer's history) | ❌ |
-| Expenses | ✅ | ✅ | ❌ |
+| Record expenses (owner's decision, 30 Nov 2026; api.md `expense.create`) | ✅ | ✅ | ✅ (sees only their own) |
+| Reverse an expense, rename or hide an expense category | ✅ | ✅ | ❌ ("Ask the manager") |
 | Team and phones, reset a staff password | ✅ | ❌ | ❌ |
 | Add debts brought forward from the notebook | ✅ | ✅ | ❌ |
 | Download records, close the business, reset the practice shop | ✅ | ❌ | ❌ |
@@ -437,6 +440,12 @@ Stock list (search; All / Low / Out of stock / Below zero) and each product's si
 
 **Done when:** every Epic 2 acceptance criterion that applies to the phone passes; adding, removing and counting stock update quantities instantly offline; half yards display correctly; the stock list opens in under a second with 2,000 products.
 
+### FE6.5 — Product photos (Epic 1, AC35–AC39)
+
+Needs BE6.5. The owner and managers take or choose **one photo per product** (on the product form and the product page), replace it or remove it; everyone sees it on Stock, the product page and Sell. The phone shrinks it to about 600 px and re-saves it (which drops its location and camera details), keeps it in its own database (`photos`, per business), saves the product at once, and uploads the photo in the background until it's accepted. Photos **download only when shown**; More has **Download all photos now (use Wi-Fi)**, which never runs by itself (decided 4 Dec 2026). A photo problem never stops a product or a sale. The Content-Security-Policy allows `blob:` images so the app can show its own saved photos.
+
+**Done when:** a photo added in airplane mode shows at once on that phone, uploads by itself when back online, and appears on a second phone; a sales associate sees it but can't change it; the uploaded photo holds no location details; a failing photo upload never delays a sale.
+
 ### FE7 — Sell (Epic 3)
 
 The fastest screen in the app: search with the week's most-sold products, tap product, tap size, quantity, several items per sale, retail/wholesale for the whole sale, agreed price with quick notes (warning below wholesale), payment (cash, MoMo, cash and MoMo, credit, part-paid; change to give; quick-add customer for credit; credit limit: associates stopped, owner and manager warned), the **sale invariants** checked, **confirmation screen**, saved with a receipt number, "New sale" and "Send receipt", today's sales list and sale details with flags. An unfinished sale survives the app being closed briefly.
@@ -447,7 +456,7 @@ Each sale line names the price version it used (`productVersion` and `sizeVersio
 
 ### FE8 — Customers and debts (Epics 4 and 5)
 
-Customers screen with search (name or phone) and the duplicate-phone warning; add customer (everyone), edit and hide (owner and manager); credit limits (owner) and the default limit setting; balances with "Updating…"; record a repayment (confirmation, never above the known balance, "Pays everything") and correct one (owner and manager); "Who owes" (owner and manager: most owed or owed longest, total, "Over limit", "30+ days"); customer history by role; write off a debt (owner); "In credit" customers; send statement, send repayment receipt, "Remind today" list.
+Customers screen with search (name or phone) and the duplicate-phone warning; add customer (everyone), edit and hide (owner and manager); credit limits (owner) and the default limit setting; balances with "Updating…"; record a repayment (confirmation; more than the known balance warns "This phone shows Ama owes GH₵ 120.00. Record GH₵ 150.00 anyway?" and saves on confirm, never blocked, "Pays everything") and correct one (owner and manager); "Who owes" (owner and manager: most owed or owed longest, total, "Over limit", "30+ days"); customer history by role; write off a debt (owner); "In credit" customers; send statement, send repayment receipt, "Remind today" list.
 
 Associates (Decision F-17) can record repayments and send balances and repayment receipts, but don't see full statements or the "Remind today" list.
 

@@ -12,6 +12,9 @@ const { syncRoutes } = require('./sync');
 const { productRoutes } = require('./products');
 const { customerRoutes } = require('./customers');
 const { photoRoutes } = require('./photos');
+const { reportRoutes } = require('./reports');
+const { exportRoutes } = require('./exports');
+const { practiceRoutes } = require('./practice');
 
 // Each entry: the HTTP method, the full path (with /api), `business` (true if
 // it works inside one business: it then needs X-Business and requireAuth, and
@@ -32,6 +35,9 @@ const routes = [
   ...productRoutes,
   ...customerRoutes,
   ...photoRoutes,
+  ...reportRoutes,
+  ...exportRoutes,
+  ...practiceRoutes,
 ];
 
 module.exports = { routes };

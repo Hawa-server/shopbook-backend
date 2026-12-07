@@ -27,8 +27,11 @@ function requirePasswordChanged(req, res, next) {
 
 // Picks the business from X-Business among the user's own memberships and
 // sets req.business and req.membership. Also refuses a closing business and
-// runs the password and terms checks.
-function requireAuth({ getModels }) {
+// runs the password and terms checks. `allowClosing` (BE15): while the
+// business is closing, its OWNER may still reach this route (only the
+// download and "cancel closing" use it); everyone else still gets
+// BUSINESS_CLOSING.
+function requireAuth({ getModels }, { allowClosing = false } = {}) {
   return async function chooseBusiness(req, res, next) {
     const header = req.get('X-Business');
     if (!header) {
@@ -50,7 +53,7 @@ function requireAuth({ getModels }) {
     if (!membership.isActive) {
       return next(new AppError(403, 'ACCESS_REMOVED', 'You no longer have access to this business.'));
     }
-    if (membership.business.status === 'closing') {
+    if (membership.business.status === 'closing' && !(allowClosing && membership.role === 'owner')) {
       return next(new AppError(403, 'BUSINESS_CLOSING', 'This business has been closed by its owner.'));
     }
 
@@ -69,4 +72,11 @@ function requireRole(...roles) {
   };
 }
 
-module.exports = { requireAuth, requireRole, requirePasswordChanged };
+// Refuses the practice shop (BE16) on endpoints that only make sense for the
+// real one: its team is a copy, and it closes and opens with its business.
+function requireRealBusiness(req, res, next) {
+  if (!req.business?.isPractice) return next();
+  return next(new AppError(403, 'FORBIDDEN', 'Do this in your real shop: the practice shop follows it.'));
+}
+
+module.exports = { requireAuth, requireRole, requirePasswordChanged, requireRealBusiness };

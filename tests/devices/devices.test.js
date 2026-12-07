@@ -164,6 +164,31 @@ describe('signed requests', () => {
     expect((await signedRaw(o, device, { signAs: { signedAt: phoneClock + offset } })).status).toBe(200);
   });
 
+  test('many requests from ONE phone at the same instant: all answered, without a single deadlock', async () => {
+    // The app does this: a photo upload while it syncs. MySQL used to cancel one
+    // of them and the server retried it (found 4 Dec 2026).
+    const o = await owner();
+    const device = await o.phone.registerIn(o.businessId);
+    const sequelize = db.getSequelize();
+    const original = sequelize.transaction;
+    const deadlocks = [];
+    sequelize.transaction = function counted(...args) {
+      return original.apply(this, args).catch((err) => { if (err.parent?.code === 'ER_LOCK_DEADLOCK') deadlocks.push(err.sql); throw err; });
+    };
+    try {
+      for (let round = 0; round < 10; round += 1) {
+        const results = await Promise.all(Array.from({ length: 6 }, () => signedRaw(o, device, {})));
+        expect(results.map((r) => r.status)).toEqual(Array(6).fill(200));
+        if (round === 5) ctx.clock.advance(11 * 60 * 1000); // now there are expired numbers to clear out as well
+      }
+    } finally {
+      sequelize.transaction = original;
+    }
+    expect(deadlocks).toEqual([]);
+    // The expired numbers really are cleared out: only the rounds since remain.
+    expect(await db.getModels().DeviceRequestNonce.count({ where: { deviceId: device.deviceId } })).toBe(4 * 6);
+  });
+
   test('a reused nonce is refused, also when two copies race', async () => {
     const o = await owner();
     const device = await o.phone.registerIn(o.businessId);
