@@ -10,7 +10,8 @@
 //      operation arriving together: the second waits, then finds it taken.
 //   2. LOCK the business rows the operation reads, parent before child:
 //      customer → sale → sale lines → products/sizes → reversal original →
-//      settings (ctx.lock refuses a lock taken out of this order).
+//      settings → the shop, for day closes (ctx.lock refuses a lock taken
+//      out of this order).
 //   3. WRITE the records (unique reservations such as receipt numbers first).
 //   4. (from BE9) rebuild the customer's balance.
 //   5. SEQUENCE LAST: take the SyncSequence numbers (takeSequence) for every
@@ -30,12 +31,14 @@
 // This file is the ONLY one allowed to lock rows (FOR UPDATE) and to touch
 // SyncSequence (a test checks it).
 
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { runTransaction, withSavepoint } = require('../db');
 const { scoped } = require('../services/scoped');
+const { AppError } = require('../lib/errors');
 
 // The global lock order (ranks): a later lock may never come before an earlier one.
-const LOCK_ORDER = ['customer', 'sale', 'saleLines', 'products', 'reversal', 'settings'];
+// 'dayClose' (BE12): the shop's Location row, so a day's closes take numbers one at a time.
+const LOCK_ORDER = ['customer', 'sale', 'saleLines', 'products', 'reversal', 'settings', 'dayClose'];
 
 // Thrown by a handler (through ctx.reject) for a business-rule failure.
 class OperationRejected extends Error {
@@ -51,6 +54,9 @@ class OperationRejected extends Error {
     return { code: this.code, message: this.message, ...(this.fields ? { fields: this.fields } : {}) };
   }
 }
+
+// The answer to a phone whose practice records are from before a reset (BE16).
+const practiceWasReset = () => new AppError(409, 'PRACTICE_RESET', 'The practice shop was reset. Clear it on this phone and start again.');
 
 // Signals (inside the transaction) that this opId was already processed.
 class AlreadyProcessed extends Error {}
@@ -121,6 +127,14 @@ async function runOperation(deps, { context, opId, type, payload, definition, re
 
   try {
     return await runTransaction(async (transaction) => {
+      // 0. A practice shop (BE16): hold its Business row (shared) so it can't be
+      // reset halfway, and stop if it was reset since this request began. A
+      // LOCKING read, so it doesn't fix the transaction's snapshot too early.
+      if (business.isPractice) {
+        const current = await models.Business.findOne({ where: { id: businessId }, attributes: ['practiceNumber'], transaction, lock: transaction.LOCK.SHARE });
+        if (current?.practiceNumber !== business.practiceNumber) throw practiceWasReset();
+      }
+
       // 1. Reserve the opId (its unique key decides between copies).
       try {
         await models.ProcessedOperation.create({
@@ -218,6 +232,37 @@ function makeContext({ models, transaction, business, user, membership, device, 
   };
 }
 
+// Runs an operation's handler inside a transaction that's ALREADY open, for
+// records the server makes itself (the practice shop's samples, BE16): no
+// opId is reserved and no role is checked. `context`: { business, user,
+// membership, device, now }. Returns the rows to give sequence numbers to:
+// the caller does that last (stampSequence).
+async function applyInside(models, transaction, context, definition, payload) {
+  const stamps = [];
+  await definition.handler(makeContext({ models, transaction, ...context, stamps, opId: randomUUID(), recordedOnline: false }), payload);
+  return stamps;
+}
+
+// Support tools (BE17): runs `work(ctx)` in its OWN transaction with the
+// same tools as an operation (ctx.lock in the global order, ctx.stamp, and
+// sequence numbers last), but nothing is reserved: there's no pushed
+// operation, phone or role. support:rebuild-balances uses it to rebuild one
+// customer under that customer's lock, so a sync for the same customer
+// arriving at the same moment simply waits its turn (and vice versa).
+// `context`: { business, now }. Returns what `work` returns.
+async function runSupportWork(models, context, work) {
+  return runTransaction(async (transaction) => {
+    const stamps = [];
+    const result = await work(makeContext({
+      models, transaction, business: context.business, user: null, membership: null, device: null,
+      now: context.now, stamps, opId: null, recordedOnline: false,
+    }));
+    await stampSequence(models, transaction, context.business.id, stamps);
+    return result;
+  });
+}
+
 module.exports = {
+  applyInside, runSupportWork, practiceWasReset, SEQUENCE_TABLE: 'SyncSequence',
   runOperation, takeSequence, stampSequence, startSequence, readWatermark, payloadHashOf, stableStringify, OperationRejected, LOCK_ORDER,
 };

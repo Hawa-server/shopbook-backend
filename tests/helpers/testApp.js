@@ -25,10 +25,11 @@ function testConfig(overrides = {}) {
 
 // Builds an app with a fake database check (up by default) and a logger that
 // collects its lines in `lines`, so tests can inspect what was logged.
-function testApp({ config = testConfig(), databaseUp = true, routes } = {}) {
+// `monitor`: a Sentry monitor (BE17), off by default.
+function testApp({ config = testConfig(), databaseUp = true, routes, monitor } = {}) {
   const lines = [];
   const logger = createLogger({ level: 'debug', write: (line) => lines.push(line) });
-  const app = createApp({ config, logger, checkDatabase: async () => databaseUp, ...(routes ? { routes } : {}) });
+  const app = createApp({ config, logger, checkDatabase: async () => databaseUp, ...(routes ? { routes } : {}), ...(monitor ? { monitor } : {}) });
   return { app, lines, config };
 }
 

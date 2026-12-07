@@ -338,8 +338,11 @@ describe('the clean-up rule (approved 11 Nov 2026)', () => {
 
 describe('rate limit', () => {
   test('61st upload in an hour: 429 RATE_LIMITED', async () => {
+    // Only an owner (no team: each extra account costs a slow password hash).
     const c = dbApp({ limiters: createAuthLimiters() });
-    const { owner } = await team(c);
+    const { agent, res: signedUp } = await signUpOwner(c.app, c.config);
+    const owner = { phone: agent, businessId: signedUp.body.businesses[0].id };
+    await agent.registerIn(owner.businessId);
     const bytes = file('canvas.jpg');
     const photoId = randomUUID();
     for (let i = 0; i < 60; i += 1) {
@@ -349,5 +352,5 @@ describe('rate limit', () => {
     const res = await owner.phone.put(`/api/photos/${photoId}`).set({ ...biz(owner.businessId), 'Content-Type': 'image/jpeg' }).send(bytes);
     expect([res.status, res.body.error.code]).toEqual([429, 'RATE_LIMITED']);
     expect(res.headers['retry-after']).toBeDefined();
-  }, 60000);
+  }); // the project's test time limit (90 s) applies
 });

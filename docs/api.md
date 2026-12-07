@@ -8,6 +8,19 @@ The contract between the Shop Book server and the phone app. **The app uses only
 
 Newest first.
 
+- **BE17 (Support tools and error monitoring):** `GET /api/health`'s **`version`** is now the release version set when the server is deployed (`APP_VERSION`; until it's set, the server's own version, `0.1.0`). Show it in Help and include it in "Report a problem". Server errors now also go to error monitoring, **without personal data**: only the request ID (`X-Request-Id`, the same reference a 500 shows), the route, and user, business and phone IDs. Nothing else changed for the app: no new endpoint, field, error code or sync operation (the support tools are command-line scripts on the developer's laptop, never endpoints).
+- **BE16 (Practice shop, Epic 0 AC40):** new endpoints **`POST /api/practice/open`** (any member) and **`POST /api/practice/reset`** (owner). `me.businesses[]` gains **`practiceNumber`**. **Every push and pull of the practice shop must send `practiceNumber`**; an old one answers the new **`409 PRACTICE_RESET`** (clear the practice shop's records on this phone and start again). **The app must never open WhatsApp or SMS for the practice shop**: show a preview instead. Real businesses sync exactly as before. See "Practice shop".
+- **After a business is deleted (BE15, clarified 4 Dec 2026):** what phones see once a closed business has been deleted (`404 NOT_FOUND` everywhere, gone from `me.businesses[]`), and exactly when the app may erase its local data: see "After a business is deleted". No change to the server.
+- **BE15 (Download records, close a business):** new endpoints **`GET /api/export/:kind.csv`** (owner: `products`, `customers`, `sales`, `repayments`, `expenses`; CSV files for Excel, amounts as plain numbers with the currency in the column heading), **`POST /api/business/close`** (owner: current password and the business's name typed again; staff lose access at once; everything is deleted after 30 days) and **`DELETE /api/business/close`** (owner: cancel within the 30 days). `me.businesses[]` gains **`closesOn`**. While a business is closing, its **owner** may still use the export, the cancel and `GET /api/auth/me`; everything else answers `403 BUSINESS_CLOSING`, as before. New error code: `409 NOT_CLOSING`.
+- **Refunds to check: the amount (30 Nov 2026):** a correction now keeps **`refundExcessMinor`**: how much of its money back was **beyond the rules** (more than was paid for that sale, less earlier refunds) when it arrived; at most its own `refundMinor`, `0` when it wasn't over, `null` for corrections saved before this change. **Owner and manager only:** in the `correction` pull row (not in an associate's) and in `GET /api/reports/day`'s `toCheck` entries for corrections (with `saleId`, `refundMinor` and `refundMethod`). Show it with the flag: "Refund to check: GH₵ 100.00 more cash was given back than was paid for sale K7M-0042". No change to `correction.create`'s payload.
+- **BE12 (Daily summary and closing the day, Epic 6):** **the day rule** (below), with shared test fixtures the app's own copy must pass: the phone works out Today and the expected money per payment method **offline**, so a manager can close the day without a connection. New sync operation **`dayClose.create`** (owner and manager): what was counted per payment method, what the phone expected, the optional **"Change I started with"** (cash only), and a reason for any difference. Closing the same day again names the close it replaces with a reason; two phones closing the same day offline are **both kept** (the second becomes the later close, flagged `closedTwice`). New pull row type **`dayClose`** (owner and manager). New endpoint **`GET /api/reports/day?date=`** (owner and manager; profit and write-offs owner only): any day's figures, its closes, records that arrived after closing, price changes and things to check. **`afterDayClose` is now set** on sales, corrections, repayments (new in their flags) and expenses that arrive after their day was closed. New enums: close difference `reason`, day-close flag, things-to-check `type`. No new rejection codes.
+- **BE11 (Expenses, Epic 6b):** new sync operations **`expenseCategory.upsert`** (every role **adds**; owner and manager **edit**; same names are a warning, `EXPENSE_CATEGORY_DUPLICATE`) and **`expense.create`** (every role; owner and manager **reverse** one in full with `correctsExpenseId` and a reason, once only, never of a reversal). An optional **`spentOn`** date (today or up to 7 days back) sets the expense's business day. New pull row types **`expenseCategory`** (everyone) and **`expense`** (owner and manager: all, with reversals; an associate: their own, never a reversal), each `expense` row with its **`businessDate`** for the day's figures. New enums: expense flags. No new rejection codes.
+- **Repayments over what's owed (wording, 29 Nov 2026):** the app **warns and confirms**, never blocks, when a repayment is more than the phone shows owed (as for taking stock out). No change to `repayment.create` itself: the server already accepted it, kept the extra as credit and flagged it `overpaid`.
+- **BE10 (returning exchanged goods, 25 Nov 2026):** an item coming back in `correction.create` may name **`exchangeItemId`** (an item that went out in an earlier exchange of the same sale) instead of `saleItemId`: the bag a customer got in an exchange can be returned later, by the same rules (capped by what went out, valued at the price it went out at, the return period counted from the exchange). A sale's debt now includes the credit part of its exchanges, so a return takes that off first. `correction` row items gain **`originalCorrectionItemId`**.
+- **BE10 Part B (Exchanges):** `correction.create` now also takes **`type: "exchange"`**: items come back from one sale (as for a return) and **`outItems`** go out, priced like a sale's lines (the version the phone used, the original sale's retail or wholesale choice, a changed price needs a note; the server sets the cost). If what goes out is worth more, the customer pays the difference now (**`extraPaidMinor`**, `extraPaidMethod`) and/or on credit (**`extraCreditMinor`**: a new debt for the customer); if it's worth less, the difference is settled exactly like a return. New stock movement types in use: `exchange_in`, `exchange_out`. Correction flags gain `belowZeroOnArrival`, `belowCost` (owner only), `olderPrice` and `roundedLine` for items going out. The customer history gains **`exchange`** entries. No new error codes (`PRICE_VERSION_MISMATCH` and `UNKNOWN_PRICE_VERSION` now also apply to `outItems`).
+- **BE10 Part A (Returns):** new sync operation **`correction.create`** with `type: "return"` (every role; associates only on **their own** sales): items come back from one sale, each naming its exact sale line, back in stock or damaged. The server works out the value and the debt part, and checks that the parts add up exactly. Never refused for what happened at the stall: money back beyond the rules is saved and flagged **`refundCheck`**, a return of **more than was sold** (two phones offline) is saved and flagged **`overReturn`**, a late one **`afterReturnPeriod`**. New pull row type **`correction`** (owner and manager: all; an associate: those they recorded **or** that correct their own sales). `stockMovement` rows (owner and manager) gain **`correctionId`**. The customer history gains **`return`** entries. New push rejection code: `CORRECTION_TOTALS_MISMATCH`. New enums: correction `reason`, item `condition`, correction flags. Exchanges come in Part B.
+- **BE13 (Reminders, Epic 5):** **"Remind today" works offline**: the app builds it from pulled rows with **the reminder rule** (below), with shared test fixtures the app's own copy must pass. New sync operation **`reminder.record`** (owner and manager): "the Send button was tapped" on a reminder. New pull row type **`reminder`** (owner and manager only). The `customer` row gains **`remindersPausedUntil`** (owner and manager only; not in associates' rows), set with `customer.upsert` (owner and manager: pause reminders for an agreed payment plan). New endpoint **`GET /api/reports/reminders`** (owner and manager): the same list worked out on the server, as a check.
+- **Team names and taking stock out (17 Nov 2026):** new pull row type **`teamMember`** (owner and managers only): `userId`, `name`, `role`, `active` for everyone who has **joined** the business (never a pending invitation), so the app can show who recorded what. Never a phone number or email. For the owner, a person's `membership` and `teamMember` rows come with the **same `serverSeq`**: a row is identified by its type and ID, not by its number alone. **Taking stock out never blocks** (owner's decision): if a removal is more than the phone shows, the app warns ("This phone shows only 3 in stock. Take out 5 anyway?") and saves when the person confirms; the server already accepts it and flags `belowZeroOnArrival`. No change to `stock.create` itself.
 - **BE6.5 (Product photos):** new endpoints **`PUT /api/photos/:photoId`** (owner and manager: upload a photo's bytes; signed) and **`GET /api/photos/:photoId`** (every member: the photo back, cacheable for a year). `product.upsert` gains **`fields.photoId`** (UUID or `null`; may name a photo **not uploaded yet**), and the `product` pull row gains **`photoId`**. A photo change is an ordinary product edit (new `version`). New error codes: `PHOTO_TYPE_NOT_ALLOWED` (415), `PHOTO_TOO_LARGE` (413), `PHOTO_HAS_METADATA` (415), `PHOTO_ID_TAKEN` (409), `PHOTO_STORAGE_UNAVAILABLE` (503). See **Product photos** for how the app resizes, strips and uploads them, and when to upload again.
 - **Product name (11 Nov 2026):** the product is now called **Tabova**. Text from the server that names it now says "Tabova" instead of "Shop Book": the privacy notice and terms in `GET /api/legal/current` (`version` stays `"1"`: nobody is asked to accept again), the account emails, and the messages of `403 ORIGIN_REQUIRED` and `403 RESET_NOT_ALLOWED`. No field, code or endpoint changed. ("Shop Book" elsewhere in this file is the working name.)
 - **BE9 (Customers, credit and repayments):** `customer.upsert` now **edits** too (owner and manager; credit limit owner only; can't hide a customer who owes: `CUSTOMER_OWES`), customer names up to **80** characters, and a `CUSTOMER_PHONE_DUPLICATE` **warning** (never an error) in `result.warnings`. New sync operations **`repayment.create`** (every role; more than owed is saved and flagged `overpaid`; a switched-off method is saved and flagged `methodDisabled`), **`debtWriteOff.create`** (owner) and **`openingDebt.create`** (owner and manager), each with its **reversal** (the same type with `corrects…Id`, `customerId` and a reason; once only: `ALREADY_REVERSED`; never of a reversal: `CANNOT_REVERSE_A_REVERSAL`). Pull row types **`repayment`** (associates: their own, no reversals), **`debtWriteOff`** and **`openingDebt`** (owner and manager). `customer.balanceMinor` can now be **below zero** (in credit). New endpoint **`GET /api/customers/:customerId/history`** (owner and manager; needs internet). New push rejection codes: `CUSTOMER_OWES`, `ALREADY_REVERSED`, `CANNOT_REVERSE_A_REVERSAL`. **Removed:** the BE4.5 check `PAYMENT_METHOD_NOT_ENABLED` (never sent to the app): a switched-off method is now saved and flagged, an unknown one rejected `PAYMENT_METHOD_UNKNOWN`.
@@ -165,8 +178,10 @@ Decide what to do from **`code`** (stable), never from `message` (wording may ch
 | `TRY_AGAIN` | 503 | The database was busy (a lock conflict) even after retrying. In the error format, unlike a hosting 503. | **Temporary:** wait a moment and try again. Nothing was saved. |
 | `BUSINESS_REQUIRED` | 400 | A business endpoint was called without `X-Business`. | App bug: the shared API helper must always send the open business's ID. |
 | `ACCESS_REMOVED` | 403 | The person was removed from this business (or declined its invitation). | **Wipe that business's local database** (outbox included) and explain "You no longer have access to [business]". Other businesses on the phone are untouched; the person stays signed in. |
-| `BUSINESS_CLOSING` | 403 | The owner has asked to close this business (BE15). | Stop syncing it. Owner: show the "Closing on [date]" screen (BE15); staff: "This business has been closed by the owner." |
-| `FORBIDDEN` | 403 | This person's role in this business can't do that. | Show "Your role can't do this." Hide the action for that role. Don't retry. |
+| `BUSINESS_CLOSING` | 403 | The owner has asked to close this business (BE15): every business endpoint answers this, except, **for the owner only**, `GET /api/export/:kind.csv` and `DELETE /api/business/close` (and `GET /api/auth/me`, which isn't a business endpoint). Also: closing a business that's already closing. | Stop syncing it; **keep the local data and the outbox** (the owner may cancel). Owner: show the "Closing on [closesOn]" screen with **Cancel closing** and **Download my records**; staff: "This business has been closed by the owner." |
+| `NOT_CLOSING` | 409 | Cancel closing, but the business isn't closing (already cancelled, perhaps on another phone). | Refresh `GET /api/auth/me`. |
+| `PRACTICE_RESET` | 409 | Practice shop only: it was reset, so this phone's practice records are from before. Nothing in the request was saved. | Clear the practice shop on this phone and start again (see "Practice shop", "After a reset"). Never touch another business's data. |
+| `FORBIDDEN` | 403 | This person's role in this business can't do that, or it can't be done in the practice shop. | Show "Your role can't do this." Hide the action for that role. Don't retry. |
 | `PASSWORD_CHANGE_REQUIRED` | 403 | The person still has a temporary password (first sign-in, or the owner reset it). | Show "Choose your own password" (`POST /api/auth/change-password`), then repeat. |
 | `ALREADY_MEMBER` | 409 | The phone number belongs to someone already in this team. | Show "This person is already in your team." |
 | `ALREADY_INVITED` | 409 | That person already has a pending invitation to this business. | Show "This person has already been invited." |
@@ -195,6 +210,7 @@ Decide what to do from **`code`** (stable), never from `message` (wording may ch
 | `RECEIPT_NUMBER_TAKEN` | (push result) | This receipt number is already used in the business (by a sale, correction or repayment). | "Needs attention": app bug in the receipt counter. Show "This receipt number was already used." |
 | `RECEIPT_NUMBER_INVALID` | (push result) | The receipt number doesn't start with this phone's `deviceCode` for this business. | "Needs attention": app bug (each business on the phone has its own code and counter). |
 | `PAYMENT_METHOD_UNKNOWN` | (push result) | A payment method code that doesn't exist at all. (A known method the business has switched off is **saved and flagged** `methodDisabled`, never rejected.) | "Needs attention": app bug. |
+| `CORRECTION_TOTALS_MISMATCH` | (push result) | A correction's `valueInMinor` or `debtReducedMinor` isn't what the server works out, or money back, credit and no refund are more than the value (`fields` names it and the expected value). Nothing saved. | "Needs attention": app bug (the app must use the settlement rule exactly). |
 | `CUSTOMER_OWES` | (push result) | A customer who owes (or is owed) money can't be hidden. `message` and `fields.isHidden`: "Ama still owes GH₵ 120.00." / "The shop still owes Ama GH₵ 20.00." | Show the message; offer the customer's page instead. |
 | `ALREADY_REVERSED` | (push result) | This repayment, write-off or debt brought forward has already been reversed (once only). | Refresh the history; "This was already corrected." |
 | `CANNOT_REVERSE_A_REVERSAL` | (push result) | The record named is itself a reversal. A mistaken reversal is fixed by recording the original again as a new record. | Don't offer "Correct" on a reversal. |
@@ -241,7 +257,7 @@ Is the server running, and can it reach its database? Call it in the background 
 |---|---|---|
 | `status` | string | `ok` or `down` |
 | `database` | string | `ok` or `down` |
-| `version` | string | The server's version (from BE17: the release version set in hosting). |
+| `version` | string | The release version of the server (set when it's deployed, e.g. `0.2.0`; letters, digits, `.`, `-`, `+`, `_`, at most 64 characters). Show it in Help and put it in the "Report a problem" message, with the app's own version. Since BE17; before that, the server's built-in version. |
 
 - **Errors:** none in the error format. A network error or timeout means the server is asleep or unreachable: treat as temporary.
 - **Rate limit:** none.
@@ -294,6 +310,77 @@ The owner changes the business's country, currency or time zone. Only possible u
 - **Response 200:** `{ "country": "GH", "currency": { "code": "GHS", "…": "…" }, "timezone": "Africa/Accra", "localeLocked": false }`. Refresh `GET /api/auth/me` afterwards.
 - **Errors:** `409 CURRENCY_LOCKED`, `400 VALIDATION_FAILED` (`fields.country`: not supported; `fields.currency`: not supported; `fields.timezone`: not one of the country's time zones; or nothing to change), plus the business-endpoint errors.
 - **Rate limit:** none. **Available since:** BE4.5.
+
+---
+
+### POST /api/business/close
+
+The owner closes the business (Epic 0 AC39, Decision F-23): **staff lose access at once**, and every record (photos included) is **permanently deleted 30 days later**. Until then the owner can download her records and **cancel**. Before this screen, offer **Download my records first**.
+
+- **Who:** owner (others: `403 FORBIDDEN`). **Business:** yes. **Signed:** yes. Online only.
+- **Request:** `{ "currentPassword": "…", "confirmName": "Ama Fabrics" }`. `confirmName` is the business name as the owner types it; capitals and extra spaces are ignored.
+- **Response 200:** `{ "status": "closing", "closeRequestedAt": "2026-12-01T09:00:00.000Z", "closesOn": "2026-12-31", "emailSent": true }`. The owner is emailed "[Business] will be deleted on [closesOn]…" (`emailSent: false` if it couldn't be sent, `null` with no email; the closing happened either way). Refresh `GET /api/auth/me`.
+- **What happens:** every member's next request for this business answers `403 BUSINESS_CLOSING` (their sign-in and their other businesses keep working). The owner's phone shows the closing screen. A practice shop can't be closed this way (`403 FORBIDDEN`).
+- **Errors:** `400 WRONG_PASSWORD` (`fields.currentPassword`), `400 VALIDATION_FAILED` (`fields.confirmName`: "Type the business name exactly as it is: Ama Fabrics"), `403 BUSINESS_CLOSING` (already closing), `429 RATE_LIMITED`, plus the business-endpoint errors.
+- **Rate limit:** the current-password limit (10 checks per 15 minutes per person, shared with changing password, phone and email). **Available since:** BE15.
+
+#### After a business is deleted
+
+Once the 30 days are over and the deletion has run, **nothing of the business is left** (memberships and phones included), so every business endpoint (push, pull, export…) answers a plain **`404 NOT_FOUND`**, to the owner and staff alike, exactly like a business that never existed. There's no separate "deleted" code. The business **disappears from `me.businesses[]`**; people keep their accounts and sign-ins.
+
+**A `404` alone is never a reason to erase a phone's records.** Erase that business's local database only when **all** of these hold:
+
+1. the phone's last known `closesOn` for it isn't `null`, and today (server-corrected, the business's time zone) is **on or after** it;
+2. a **fresh `GET /api/auth/me` answered `200`** (never a cached answer, an error or a timeout) and no longer lists the business;
+3. `me.user.id` is **the same person this local database belongs to** (someone else signing in on the phone doesn't list the business either, and must never cause an erase).
+
+This is safe when the deletion runs **late** (it's run by hand: the business is still listed as `closing`, so keep the data) and when the owner **cancelled on another phone** (it's listed as `active` with `closesOn: null`: save that, and sync as usual). Save `closesOn` from every `GET /api/auth/me`.
+
+### DELETE /api/business/close
+
+The owner **cancels closing** within the 30 days: the business is active again and staff get their access back on their next request.
+
+- **Who:** owner. **Business:** yes. **Signed:** yes. Works **while closing** (the one business route besides the export that does).
+- **Request:** no body.
+- **Response 200:** `{ "status": "active", "closesOn": null }`. Refresh `GET /api/auth/me`, then sync as usual.
+- **Errors:** `409 NOT_CLOSING`, plus the business-endpoint errors (`403 BUSINESS_CLOSING` for anyone but the owner).
+- **Rate limit:** none. **Available since:** BE15.
+
+---
+
+## Practice shop
+
+A second, separate business where the same team can practise (Epic 0 AC40). It's in `me.businesses[]` with `isPractice: true`, has its own ID (send it as `X-Business`), its own local database, its own device registration and receipt counter, and syncs like any other business. Nothing recorded there reaches the real shop. Show the "PRACTICE" bar on every screen.
+
+- **Never contact anyone from the practice shop.** The app **must not open WhatsApp or SMS** there, for receipts, balances, statements or reminders: show a **preview** of the message instead. Sample customers have no phone number, but someone practising may type a real one. The server never sends emails about a practice shop.
+- **The team is a copy** of the real shop's: people added, removed or given a new role there change here at once. Team changes, closing the business and its country or currency are refused here (`403 FORBIDDEN`): hide those screens.
+- **It closes with its business** (`403 BUSINESS_CLOSING` for both), comes back if the owner cancels, and is deleted with it.
+- **The samples** (names in English): two shoes and a T-shirt with sizes, one fabric by the yard, three customers without phone numbers, and one debt that started 10 days ago, so it shows in "Remind today". The owner's phone list has one revoked phone called "Sample data": leave it out of the list.
+
+**After a reset** (a `409 PRACTICE_RESET`, or your own `POST /api/practice/reset`):
+
+1. In the **practice shop's** local database only, delete every record, the outbox (those records can never be sent) and the cursor. **Keep** the device ID, its key, the device code and the receipt counter.
+2. Take the new `practiceNumber` from the reset's answer or a fresh `GET /api/auth/me`.
+3. Pull from `since=0`.
+
+### POST /api/practice/open
+
+Opens the practice shop, making it with its samples the first time (More → Practice). Then register this phone there if it isn't yet (`POST /api/devices/challenge` and `POST /api/devices` with the practice shop's ID; needs the password) and sync it.
+
+- **Who:** every member. **Business:** yes: `X-Business` is the **real** business. **Signed:** yes, with this phone's key for the real business. Online only.
+- **Request:** no body.
+- **Response 201** (made now) or **200** (it existed): `{ "practice": { "businessId": "9c2d…", "practiceNumber": 1 } }`.
+- **Errors:** `403 FORBIDDEN` (called for the practice shop itself), plus the business-endpoint errors. **Rate limit:** none. **Available since:** BE16.
+
+### POST /api/practice/reset
+
+Deletes everything recorded in the practice shop (photos too) and loads the samples again, at once and for everyone. The team, phones and settings stay. Ask for confirmation first.
+
+- **Who:** owner. **Business:** yes: `X-Business` is the **real** business. **Signed:** yes, with this phone's key for the real business. Online only.
+- **Request:** no body.
+- **Response 200:** `{ "practice": { "businessId": "9c2d…", "practiceNumber": 2 } }`: follow "After a reset" with this number.
+- **Errors:** `404 NOT_FOUND` (never opened), `403 FORBIDDEN`, `429 RATE_LIMITED`, plus the business-endpoint errors.
+- **Rate limit:** 10 per hour per owner. **Available since:** BE16.
 
 ---
 
@@ -399,7 +486,9 @@ Sign-up, sign-in, `GET /api/auth/me` and most account changes answer with this o
       "timezone": "Africa/Accra",
       "defaultLanguage": "en",
       "paymentMethods": ["cash", "mobile_money"],
-      "localeLocked": false
+      "localeLocked": false,
+      "practiceNumber": null,
+      "closesOn": null
     }
   ],
   "invitations": [
@@ -433,6 +522,8 @@ Sign-up, sign-in, `GET /api/auth/me` and most account changes answer with this o
 | `businesses[].defaultLanguage` | language tag | The business's default language for customers' messages. |
 | `businesses[].paymentMethods` | array of codes | The payment methods this business uses (`["cash", "mobile_money"]` in Ghana); offer only these. Names from `GET /api/reference` (mobile money is "MoMo" in Ghana). |
 | `businesses[].localeLocked` | boolean | `true` once the business has a money record: country, currency and time zone can no longer change. |
+| `businesses[].practiceNumber` | integer or null | Practice shop only (BE16): send it with every push and pull of the practice shop. `null` for a real business. |
+| `businesses[].closesOn` | business date or null | While `status` is `closing` (BE15): the day everything will be deleted (30 days after the owner asked, the business's time zone). `null` otherwise. |
 | `invitations` | array | Businesses that invited this person (their phone number already had an account). Oldest first; empty when none. After sign-in, show each: "[businessName] invited you to join as [role]" with **Accept** / **Decline**. |
 | `invitations[].membershipId` | UUID | Use it in the accept/decline endpoints. |
 | `invitations[].businessName` | string | The inviting business's name. |
@@ -867,6 +958,141 @@ Downloads a photo of this business.
 
 ---
 
+## Reports
+
+### GET /api/reports/day
+
+A business day's summary (Epic 6), worked out **on the server** with **the day rule** (below) and the server's complete records: the figures, profit (owner), the day's closes, records that arrived after closing, price changes, things to check and stock losses. **Today on the phone is built with the same rule offline**; use this endpoint for **past days** the phone doesn't hold (AC12) and as a check.
+
+- **Who:** owner and manager (associates: `403 FORBIDDEN`; their Today is built on the phone from their own records, AC13). **Business:** yes. **Signed:** yes.
+- **Request:** `GET /api/reports/day?date=2026-12-01` (a business date, `YYYY-MM-DD`; default today in the business's time zone). Any past day; a future day: `400 VALIDATION_FAILED` (`fields.date`). Sign the path with its query string exactly as sent.
+- **Response 200** (an owner's; a manager's has **no `profit`**, no cost and no `belowCost` flag anywhere):
+
+  ```json
+  {
+    "date": "2026-12-01", "timezone": "Africa/Accra", "today": true,
+    "salesCount": 3, "salesMinor": 39000, "creditGivenMinor": 10000, "collectedMinor": 5000, "refundsMinor": 10000,
+    "expensesMinor": 1500, "broughtForwardMinor": 0,
+    "methods": [
+      { "method": "cash", "startingCashMinor": 2000, "salesMinor": 20000, "collectedMinor": 5000, "extraPaidMinor": 0, "refundsMinor": 10000, "expensesMinor": 1500, "expectedMinor": 15500 },
+      { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 9000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 9000 }
+    ],
+    "byPerson": [
+      { "userId": "8c7b…", "salesCount": 1, "salesMinor": 9000, "creditGivenMinor": 0, "collectedMinor": 5000, "refundsMinor": 0, "expensesMinor": 0,
+        "methods": [{ "method": "cash", "inMinor": 5000, "outMinor": 0 }, { "method": "mobile_money", "inMinor": 9000, "outMinor": 0 }] }
+    ],
+    "profit": { "salesProfitMinor": 15000, "correctionsMinor": -4000, "expensesMinor": 1500, "profitMinor": 9500, "incomplete": false, "writtenOffMinor": 0 },
+    "closes": [
+      { "id": "e1f2…", "locationId": "c5ba…", "deviceId": "3f1c…", "businessDate": "2026-12-01", "closeNumber": 1, "inEffect": true,
+        "replacesDayCloseId": null, "replaceReason": null, "startingCashMinor": 2000, "notes": null,
+        "flags": { "closedTwice": false, "clockSkew": false }, "closedBy": "5d6e…", "recordedAt": "…", "receivedAt": "…",
+        "lines": [
+          { "method": "cash", "expectedMinor": 15500, "countedMinor": 15000, "differenceMinor": -500, "differenceReason": "wrong_change", "differenceNote": null,
+            "expectedNowMinor": 18500, "differenceNowMinor": -3500 },
+          { "method": "mobile_money", "expectedMinor": 9000, "countedMinor": 9000, "differenceMinor": 0, "differenceReason": null, "differenceNote": null,
+            "expectedNowMinor": 9000, "differenceNowMinor": 0 }
+        ] }
+    ],
+    "arrivedAfterClose": {
+      "count": 1,
+      "methods": [{ "method": "cash", "lateMinor": 3000, "closeDifferenceMinor": -500 }, { "method": "mobile_money", "lateMinor": 0, "closeDifferenceMinor": 0 }],
+      "records": [{ "type": "sale", "id": "2f6a…", "receiptNumber": "K7M-0049", "amountMinor": 3000, "recordedBy": "8c7b…", "recordedAt": "…", "receivedAt": "…" }]
+    },
+    "priceChanges": [
+      { "saleId": "2f6a…", "receiptNumber": "K7M-0042", "itemId": "91b0…", "productId": "d521…", "sizeId": null, "productName": "Black sandal", "sizeLabel": null,
+        "quantityUnits": 1, "unitScale": 1, "setPriceMinor": 10000, "agreedPriceMinor": 9000, "priceNote": "Bargained", "recordedBy": "8c7b…", "recordedAt": "…" }
+    ],
+    "toCheck": [
+      { "type": "sale", "id": "2f6a…", "receiptNumber": "K7M-0049", "flags": ["afterDayClose", "belowCost"], "recordedBy": "8c7b…", "recordedAt": "…" },
+      { "type": "correction", "id": "3d9c…", "receiptNumber": "K7M-0051", "flags": ["refundCheck"], "recordedBy": "407f…", "recordedAt": "…",
+        "saleId": "2f6a…", "refundMinor": 20000, "refundMethod": "cash", "refundExcessMinor": 10000 },
+      { "type": "stockCount", "id": "9a1e…", "receiptNumber": null, "flags": ["countCheck"], "recordedBy": "407f…", "recordedAt": "…" }
+    ],
+    "stock": {
+      "removals": [{ "id": "4b0d…", "locationId": "c5ba…", "productId": "d521…", "sizeId": "6c2e…", "quantityUnits": -2, "reason": "damaged", "note": "Torn strap",
+        "correctionId": null, "flags": { "belowZeroOnArrival": false, "clockSkew": false }, "recordedBy": "407f…", "recordedAt": "…" }],
+      "counts": [{ "id": "9a1e…", "locationId": "c5ba…", "productId": "d521…", "sizeId": "6c2e…", "countedUnits": 8, "expectedUnits": 10, "differenceUnits": -2,
+        "needsCheck": true, "reason": "lost_or_stolen", "note": null, "recordedBy": "407f…", "recordedAt": "…" }]
+    }
+  }
+  ```
+
+| Field | Meaning |
+|---|---|
+| `today` | Whether `date` is today in the business's time zone. |
+| `salesCount` … `methods`, `byPerson` | Exactly **the day rule's** output (see "The day rule"), for the whole business (stage 1: one shop). `methods[].expectedMinor` uses the `startingCashMinor` of the **close in effect** (0 when the day isn't closed). |
+| `profit` | **Owner only** (absent for a manager). The day rule's profit, plus `writtenOffMinor` (debts written off that day, reversals subtracted). Show write-offs and the stock losses below on separate lines labelled **"Not taken off profit above"**. `incomplete: true`: "Incomplete: cost price missing". Profit includes credit sales not yet paid. |
+| `closes` | Every close of that day, **latest first**; the one with `inEffect: true` (highest `closeNumber`) is the one that counts; show the earlier ones beneath it. As in the `dayClose` pull row, plus per line `expectedNowMinor` (what the server expects **now**, with that close's own `startingCashMinor`) and `differenceNowMinor` (= counted − expected now). Empty when the day isn't closed. |
+| `arrivedAfterClose` | `null` when the day isn't closed. Otherwise the day's sales, corrections, repayments and expenses that **reached the server after the close in effect** (by `receivedAt`): `count`, `records` (oldest arrival first; `amountMinor` is a sale's total, a correction's value in, a repayment's or expense's amount), and per method `lateMinor` (what they add to the expected amount: in − out) next to `closeDifferenceMinor` (that close's counted − expected). When they're equal the late records **explain** the difference: "N records arrived after closing: GH₵ 30.00 cash. That explains the difference." |
+| `priceChanges` | Sale lines of the day whose agreed price differs from the set price (AC5), with the note and who sold it. |
+| `toCheck` | The day's records with a flag **this person may see** (AC6), oldest first: `type` (see Enums, "things to check `type`"), the record's `id`, `receiptNumber` (or `null`), the raised `flags` (names, see each record's flag table; `countCheck` for a count to check), `recordedBy`, `recordedAt`. A **correction** entry also has `saleId`, `refundMinor`, `refundMethod` and **`refundExcessMinor`** (see the `correction` row). Show each with its words, e.g. "Refund to check: GH₵ 100.00 more cash was given back than was paid for sale K7M-0042". |
+| `stock.removals` | The day's removals (reason, note; `correctionId` set for a damaged return's removal). Quantities are negative units. |
+| `stock.counts` | The day's counts with `expectedUnits`, `differenceUnits` and `needsCheck` by the stock rule, as the server knows them now. A count that came up short is a stock loss. |
+
+- **Errors:** `400 VALIDATION_FAILED` (`fields.date`: not a real `YYYY-MM-DD` date, or in the future), plus the business-endpoint errors. **Rate limit:** none. **Available since:** BE12.
+
+### GET /api/reports/reminders
+
+"Remind today" worked out **on the server**, with the reminder rule above and the server's complete records. **The app builds the same list itself, offline**, from pulled rows; use this endpoint as a check (for example in tests, or to compare after a sync), never as the only source.
+
+- **Who:** owner and manager (associates: `403 FORBIDDEN`, Decision F-17). **Business:** yes. **Signed:** yes.
+- **Request:** no body, no query.
+- **Response 200:**
+
+  ```json
+  {
+    "today": "2026-11-18", "timezone": "Africa/Accra",
+    "customers": [
+      { "customerId": "7c1d…", "name": "Esi Mensah", "phone": "+233245551234", "language": "tw", "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-09T00:00:00.000Z", "daysOwed": 40, "lastRemindedAt": null },
+      { "customerId": "9e2f…", "name": "Yaw Boateng", "phone": null, "language": "en", "balanceMinor": 12000,
+        "oldestUnpaidAt": "2026-11-04T09:15:00.000Z", "daysOwed": 14, "lastRemindedAt": "2026-11-04T16:00:00.000Z" }
+    ]
+  }
+  ```
+
+| Field | Meaning |
+|---|---|
+| `today` | The business date the list is for (the business's time zone). |
+| `customers` | Every customer due today, **oldest debt first** (then by name). Empty when nobody is due. |
+| `phone` | E.164, or `null`: show "No number" with a way to add one (AC6). |
+| `language` | The customer's language: write the reminder in it (English if a text isn't translated yet). |
+| `daysOwed` | Days from the business date of `oldestUnpaidAt` to `today`. |
+| `lastRemindedAt` | The latest reminder's `recordedAt`, or `null` if never reminded. |
+
+- **Errors:** the business-endpoint errors. **Rate limit:** none. **Available since:** BE13.
+
+---
+
+## Download my records
+
+### GET /api/export/:kind.csv
+
+The owner downloads her records as **CSV files** that open in Excel or Google Sheets (Epic 0 AC38, Decision F-22): More → **Download my records**, one button per file. Needs internet. Works **while the business is closing**, so she can take her records before they're deleted.
+
+- **Who:** owner (others: `403 FORBIDDEN`: the files hold cost prices). **Business:** yes. **Signed:** yes (no body: the hash of zero bytes; sign the path **with** its query string).
+- **`kind`:** `products`, `customers`, `sales`, `repayments`, `expenses`. Anything else: `404 NOT_FOUND`.
+- **Query** (`sales`, `repayments`, `expenses` only, **both required**): `from` and `to`, business dates (`YYYY-MM-DD`), inclusive, at most **366 days**. Example: `/api/export/sales.csv?from=2026-11-01&to=2026-11-30`. Sales and repayments by the day they were recorded; expenses by the day they count on (`businessDate`).
+- **Response 200:** the file, `Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="sales-2026-11-01-to-2026-11-30.csv"` (or `products.csv`…). Save it with that name (a blob download). The file is **streamed**: a large one takes a few seconds; if the connection drops halfway the download fails (try again).
+- **The files** (UTF-8 with a byte-order mark, so "₵" shows correctly; lines end with CR LF; the first line is the column headings, in English):
+  - **Amounts are plain numbers** in the business's currency, with the currency in the heading: `Amount (GH₵)` = `120.00`, so Excel can add them up. A **reversal** is its own line with a **negative** amount (`-50.00`), so a column adds up to what really happened.
+  - **Quantities** in the product's unit: half yards as `2.5`.
+  - Dates and times in the business's time zone (`2026-12-01`, `09:30`).
+  - **Formula injection guard:** anything a person typed (names, notes, descriptions, categories, phone numbers) that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front (`'=SUM(A1)`, `'=HYPERLINK("…")`, `'+1 porter`, `'+233245551234`), so Excel or Google Sheets shows it as text and never runs it as a formula. **Numbers the server worked out are never prefixed** (amounts and quantities, including a reversal's `-50.00`), so they stay numbers you can add up.
+
+| File | One line per | Columns |
+|---|---|---|
+| `products` | size (or product without sizes) | Product, Type, Unit, Size, Retail price, Wholesale price, Cost price (the price that size really sells at: its own, else the product's), Stock (all shops), Low-stock level, Hidden, Size removed |
+| `customers` | customer | Name, Phone, Language, Balance (below zero = in credit), Credit limit, Owed since, Hidden |
+| `sales` | sale **item** | Date, Time, Receipt, Recorded by, Customer, Price type, Product, Size, Quantity, Unit, Set price, Agreed price, Line total, Cost per unit, Price note, then **on the sale's first item only**: Sale total, Paid by [each of the business's methods], Paid other ways, On credit |
+| `repayments` | repayment or reversal | Date, Time, Receipt, Customer, Amount, Method, Note, Recorded by, Reverses receipt, Reason |
+| `expenses` | expense or reversal | Day, Recorded, Category, Description, Amount, Method, Recorded by, Reversal of (day), Reason |
+
+- **Errors:** `400 VALIDATION_FAILED` (`fields.from` / `fields.to`: missing, not a real date, `to` before `from`, more than 366 days), `404 NOT_FOUND` (unknown kind), `429 RATE_LIMITED`, plus the business-endpoint errors (but not `BUSINESS_CLOSING` for the owner).
+- **Rate limit:** 30 files per hour per owner. **Available since:** BE15.
+
+---
+
 ## Customers
 
 Customers are added and changed **through sync** (`customer.upsert`). This section has only what sync can't give.
@@ -893,7 +1119,7 @@ A customer's history (AC20): every sale to them, repayment, write-off and debt b
 
 | Field | Meaning |
 |---|---|
-| `entries[].type` | `sale`, `repayment`, `repayment_reversal`, `write_off`, `write_off_reversal`, `opening_debt`, `opening_debt_reversal` (see Enums). |
+| `entries[].type` | `sale`, `repayment`, `repayment_reversal`, `write_off`, `write_off_reversal`, `opening_debt`, `opening_debt_reversal`, and (since BE10) `return` and `exchange` (see Enums). A `return` or `exchange` entry also has `saleId`, `saleReceiptNumber`, `refundMinor` and `refundMethod`; its `amountMinor` is the value that came back and `balanceChangeMinor` is its exchange credit minus its debt part and what it kept as credit. |
 | `amountMinor` | The record's amount (for a sale: its total). |
 | `balanceChangeMinor` | What it did to the balance: + owed (a sale's credit part, a debt brought forward, a reversed payment), − paid. A cash sale changes nothing. |
 | `balanceAfterMinor` | The balance right after it. The newest entry's equals `balanceMinor`. |
@@ -935,6 +1161,7 @@ Sends the outbox: at most **200** operations, **oldest first**. Each is processe
 |---|---|
 | `deviceId` | This phone's device ID for this business: the same as `X-Device-Id` (otherwise `400 VALIDATION_FAILED`, `fields.deviceId`). |
 | `operations` | 0–200 operations, oldest first (more: `400 VALIDATION_FAILED`). |
+| `practiceNumber` | **Practice shop only, required there** (BE16): the number this phone's practice records belong to. Missing: `400 VALIDATION_FAILED`; old: `409 PRACTICE_RESET`. Leave it out for a real business. |
 | `operations[].opId` | A UUID made on the phone **when the record was saved**, kept with the outbox entry and **never changed**, even across retries. It's what makes retries safe. |
 | `operations[].type` | One of the types in "Sync operations" below. |
 | `operations[].recordedOnline` | Whether the phone had a connection when the record was made (a hint, used for the clock-skew flag from BE8). Default `false`. |
@@ -961,7 +1188,7 @@ Sends the outbox: at most **200** operations, **oldest first**. Each is processe
 | `duplicate` | Already applied earlier (a retry whose first answer was lost). `result` is the same as the first time. | Exactly as for `saved`. Nothing was applied twice. |
 | `rejected` | Refused, **permanently**: sending it again will always give the same answer. `error.code` says why (and `error.fields` for a payload problem). | Move it to **"Needs attention"** with the message; never drop it silently. `OP_ID_CONFLICT`: mark "App problem: tell the developer" (it means this phone sent two different things with one ID, a bug). |
 
-Rejection codes in results: `INVALID_PAYLOAD` (the operation or its payload is malformed; `fields` says where, as a path inside the payload, e.g. `fields.name`; nothing was stored, so a **corrected** operation may reuse the `opId`), `UNKNOWN_OPERATION` (no such type), `OP_ID_CONFLICT`, `FORBIDDEN` (this person's role can't do it), `VALIDATION_FAILED` (a business rule, with `fields`), `NOT_FOUND`, `ID_TAKEN`, `SIZES_NOT_ALLOWED`, `SIZE_HAS_STOCK`, `UNIT_LOCKED`, `SALE_TOTALS_MISMATCH`, `PRICE_VERSION_MISMATCH`, `UNKNOWN_PRICE_VERSION`, `RECEIPT_NUMBER_TAKEN`, `RECEIPT_NUMBER_INVALID`, `PAYMENT_METHOD_UNKNOWN`, `CUSTOMER_OWES`, `ALREADY_REVERSED`, `CANNOT_REVERSE_A_REVERSAL`. Each type lists its own.
+Rejection codes in results: `INVALID_PAYLOAD` (the operation or its payload is malformed; `fields` says where, as a path inside the payload, e.g. `fields.name`; nothing was stored, so a **corrected** operation may reuse the `opId`), `UNKNOWN_OPERATION` (no such type), `OP_ID_CONFLICT`, `FORBIDDEN` (this person's role can't do it), `VALIDATION_FAILED` (a business rule, with `fields`), `NOT_FOUND`, `ID_TAKEN`, `SIZES_NOT_ALLOWED`, `SIZE_HAS_STOCK`, `UNIT_LOCKED`, `SALE_TOTALS_MISMATCH`, `PRICE_VERSION_MISMATCH`, `UNKNOWN_PRICE_VERSION`, `RECEIPT_NUMBER_TAKEN`, `RECEIPT_NUMBER_INVALID`, `PAYMENT_METHOD_UNKNOWN`, `CUSTOMER_OWES`, `ALREADY_REVERSED`, `CANNOT_REVERSE_A_REVERSAL`, `CORRECTION_TOTALS_MISMATCH`. Each type lists its own.
 
 - **Errors (the whole request):** `400 VALIDATION_FAILED` (`deviceId`, too many operations), `429 RATE_LIMITED`, plus the business-endpoint errors. **Any 5xx, a timeout or a network error is temporary**: keep every operation in the outbox and push again later (operations already saved come back as `duplicate`). A 5xx is never a rejection.
 - **Rate limit:** 120 sync requests (push and pull together) per 15 minutes per person. **Available since:** BE5.
@@ -971,7 +1198,7 @@ Rejection codes in results: `INVALID_PAYLOAD` (the operation or its payload is m
 Everything that changed after the phone's cursor, page by page.
 
 - **Who:** any member. **Business:** yes. **Signed:** yes.
-- **Request:** `GET /api/sync/pull?since=<cursor>&limit=<1..500>` (`since` default 0, `limit` default and maximum 500). Sign the path **with** its query string exactly as sent.
+- **Request:** `GET /api/sync/pull?since=<cursor>&limit=<1..500>` (`since` default 0, `limit` default and maximum 500). **Practice shop only, required there:** `&practiceNumber=<number>` (BE16). Sign the path **with** its query string exactly as sent.
 - **Response 200:**
 
   ```json
@@ -988,7 +1215,7 @@ Everything that changed after the phone's cursor, page by page.
 
 | Field | Meaning |
 |---|---|
-| `rows` | The changed rows **this person may see**, in `serverSeq` order. A row with an ID the phone already has **replaces** its local copy. Row types: see "Pull rows". |
+| `rows` | The changed rows **this person may see**, in `serverSeq` order. A row with an ID the phone already has **replaces** its local copy (match by **type and ID**: two rows of different types can share a `serverSeq`, the owner's `membership` and `teamMember` rows for one person). Row types: see "Pull rows". |
 | `nextCursor` | The last sequence number the server **scanned** (not the last row returned). Save it as the new cursor **in the same local transaction** as the rows. A page can have **no rows** and still move the cursor (rows this person may not see); that's normal. |
 | `hasMore` | `true`: ask again with `since=nextCursor` straight away. |
 | `watermark` | The business's last sequence number when this pull started. Changes made during the pull come in the next one; nothing is skipped. |
@@ -1139,7 +1366,7 @@ Goods in or out of one size (or one product without sizes) at one shop: **openin
 | `note` | 1–200 characters, optional; **required when the reason is `other`** ("Write what happened."). A restock's note can hold the supplier's name. |
 | `recordedAt` | When the person saved it, from the phone's clock, UTC ISO 8601 (`toISOString()`). |
 
-- **Never refused for short stock** (Decision 2-3, F-8): the phone stops a removal of more than it shows (AC7, "Only 3 in stock"), but if another phone's records made it short meanwhile, the server still saves it.
+- **Never blocked for short stock** (Decision 2-3, F-8, changed 17 Nov 2026): when a removal is more than the phone shows, the app **warns and asks** ("This phone shows only 3 in stock. Take out 5 anyway?") and saves when the person confirms (Epic 2, AC7). Another phone may have added stock offline, and a real removal (such as damaged goods) must always be recordable. The server **always accepts** it and flags `belowZeroOnArrival` if stock went below zero.
 - **Result (`saved`):** `{ "movementId": "4b0d…", "stockOnHandUnits": 3, "flags": { "belowZeroOnArrival": false, "clockSkew": false } }`.
 - **`flags`** (set once when saved, never changed; also in the pull row):
   - `belowZeroOnArrival`: the size's stock was below zero right after this record arrived. **Current stock always comes from the stock rule**, never from this flag (later records may fix it).
@@ -1201,6 +1428,7 @@ Adds a customer (anyone, AC1; also in the middle of a sale, AC15), or edits one 
 | `fields.language` | Language tag for the customer's receipts and messages; default the business's `defaultLanguage`. |
 | `fields.creditLimitMinor` | Integer ≥ 0 in minor units, or `null` (no limit). **Owner only.** When adding without it, the business's `defaultCreditLimitMinor` is copied in. |
 | `fields.isHidden` | `true` hides the customer from lists; **refused while their balance isn't 0** (`CUSTOMER_OWES`). `false` shows them again. Customers are never deleted. |
+| `fields.remindersPausedUntil` | A business date (`YYYY-MM-DD`) or `null`. **Owner and manager only** (from an associate, also when adding: `FORBIDDEN`). Pauses reminders until that date for an agreed payment plan (Epic 5 AC8): the customer isn't due before it and is due again **on** it; `null` ends the pause early. A past date simply means "not paused". Never changes the balance. Since BE13. |
 
 The balance and `oldestUnpaidAt` are never sent by the phone.
 
@@ -1281,7 +1509,7 @@ A customer pays off some or all of what they owe (AC11–AC14), or a **reversal*
 | `repaymentId` | UUID made on the phone. |
 | `receiptNumber` | From this phone's counter, as for sales (`RECEIPT_NUMBER_INVALID`, `RECEIPT_NUMBER_TAKEN`). A reversal gets its own number; its receipt says **"Reversal of K7M-0043"** (the original's `receiptNumber`, also in the result as `reversesReceiptNumber`). |
 | `customerId` | The customer. For a reversal: the original's customer (otherwise `NOT_FOUND`). |
-| `amountMinor` | Repayment only: integer ≥ 1. The phone stops more than it shows owed (AC13, "Ama only owes GH₵ 120.00"); the server never refuses more (see `overpaid`). |
+| `amountMinor` | Repayment only: integer ≥ 1. **Never blocked:** when it's more than the phone shows owed, the app warns and asks ("This phone shows Ama owes GH₵ 120.00. Record GH₵ 150.00 anyway? The extra GH₵ 30.00 becomes credit.") and saves when the person confirms (Epic 4 AC13). The server always accepts it: the extra becomes credit, and the repayment is flagged `overpaid`. |
 | `method` | Repayment only: a payment-method code (`cash`, `mobile_money`). Unknown code: `PAYMENT_METHOD_UNKNOWN`; a real method the business has switched off: saved and flagged `methodDisabled`. |
 | `note` | Repayment only, optional, 1–200 characters (for example a MoMo reference). |
 | `correctsRepaymentId`, `correctionReason` | Reversal only: the repayment to cancel, and why (1–200 characters). Once only (`ALREADY_REVERSED`); a reversal can't be reversed (`CANNOT_REVERSE_A_REVERSAL`). |
@@ -1324,6 +1552,642 @@ A **debt brought forward** from the notebook (AC27–AC30, Decision 4-8): what a
 
 - **Result (`saved`):** `{ "openingDebtId": "…", "balanceMinor": 30000 }`.
 - **Rejected:** `FORBIDDEN`, `INVALID_PAYLOAD`, `VALIDATION_FAILED` (`fields.owedSince`), `NOT_FOUND`, `ALREADY_REVERSED`, `CANNOT_REVERSE_A_REVERSAL`, `ID_TAKEN`.
+
+#### `correction.create`
+
+A **return** (`type: "return"`) or an **exchange** (`type: "exchange"`, since BE10 Part B) of items from one sale (Epic 3B, AC26–AC37). A **permanent record** with its own receipt number from the phone's counter; the original sale never changes (show it as "Partly returned" or "Returned" with its corrections beneath it, worked out from the `correction` rows). There is **no reversal** of a correction (see below).
+
+- **Who:** every role, but a **sales associate only on their own sales** (Decision 3-4: anyone else's is `FORBIDDEN`; show "Ask the manager"). Owner and manager: any sale. **Since:** BE10.
+- **Payload:**
+
+  ```json
+  {
+    "correctionId": "3d9c…", "type": "return", "receiptNumber": "K7M-0051", "locationId": "c5ba…",
+    "saleId": "2f6a…", "customerId": "7c1d…", "reason": "wrong_size", "note": null,
+    "items": [
+      { "itemId": "8e41…", "saleItemId": "91b0…", "quantityUnits": 1, "priceMinor": 11000, "condition": "restock" },
+      { "itemId": "8e42…", "saleItemId": "a3c4…", "quantityUnits": 2, "priceMinor": 1505, "priceNote": null, "condition": "damaged", "removalId": "b7f0…" }
+    ],
+    "valueInMinor": 12505, "debtReducedMinor": 763, "refundMinor": 11742, "refundMethod": "cash",
+    "keptAsCreditMinor": 0, "noRefundMinor": 0, "recordedAt": "2026-11-21T10:15:00.000Z"
+  }
+  ```
+
+| Field | Rules |
+|---|---|
+| `correctionId` | UUID made on the phone. |
+| `type` | `return` or `exchange`. An exchange also has `outItems`, `valueOutMinor`, `extraPaidMinor`, `extraPaidMethod` and `extraCreditMinor` (below); a return must not. |
+| `receiptNumber` | From this phone's counter, like sales and repayments (`RECEIPT_NUMBER_INVALID`, `RECEIPT_NUMBER_TAKEN`). |
+| `locationId` | The shop. |
+| `saleId` | The original sale (`NOT_FOUND` if not in this business). |
+| `customerId` | **The sale's own customer** when it has one (anything else: `VALIDATION_FAILED`, `fields.customerId`). A sale **without** a customer (paid in full) may name a customer **only** to keep the value as credit for them; otherwise `null`. The phone names it so the server can lock the customer first. |
+| `reason` | `wrong_size`, `wrong_item`, `faulty`, `changed_mind`, `seller_mistake`, `other` (see Enums); **`other` needs a `note`** ("Write what happened."). |
+| `note` | 1–200 characters; required for reason `other` and whenever `noRefundMinor` > 0 ("Write why there is no refund."). |
+| `items` | 1–100, **each sale line at most once** per correction. |
+| `items[].itemId` | UUID made on the phone; also the ID of its `return_in` stock movement. |
+| `items[].saleItemId` | The exact line of that sale (another sale's line: `NOT_FOUND`). |
+| `items[].exchangeItemId` | **Instead of `saleItemId`** (exactly one of the two, else `INVALID_PAYLOAD`): an item that **went out in an earlier exchange of the same sale** (the correction row's item with `direction: "out"`), when the customer returns goods she got in an exchange. Same rules as a sale line: capped by how many went out (more: saved, `overReturn`), valued at the price it went out at (`priceMinor` of that item; lower with a note, never higher), and the return period counted from the **exchange's** date. Not an item of an exchange of this sale: `NOT_FOUND`. Since 25 Nov 2026. |
+| `items[].quantityUnits` | Integer units (half yards for yard products), at least 1. **The phone stops more than it can see is left** (sold minus everything already returned that it knows); see `overReturn`. |
+| `items[].priceMinor` | Value given back **per unit** (per yard for yards): the line's `agreedPriceMinor`, or **lower with `priceNote`** (0 allowed, with a note); **never higher** (`VALIDATION_FAILED`). |
+| `items[].condition` | `restock` (back in stock) or `damaged` (returned, then removed as damaged in the same correction, Decision 3-9). |
+| `items[].removalId` | **Only for `damaged`, required then:** a UUID for the damaged removal's stock movement. |
+| `valueInMinor` | Σ each item's value by **the sale rule**: `quantityUnits × priceMinor ÷ unitScale`, rounded to the nearest minor unit, halves up. |
+| `refundMinor`, `refundMethod` | Money given back, and how: a payment-method code (`cash`, `mobile_money`); a method the business has switched off is saved and flagged `methodDisabled`; unknown: `PAYMENT_METHOD_UNKNOWN`. Method only when `refundMinor` > 0. |
+| `keptAsCreditMinor` | Kept as credit for the customer's next purchase (needs `customerId`). |
+| `noRefundMinor` | Value the customer doesn't get back (with a `note`). |
+| `debtReducedMinor` | **Worked out, not chosen:** `valueInMinor − refundMinor − keptAsCreditMinor − noRefundMinor` (≥ 0). It comes off **that same sale's** debts: its credit part and the credit part (`extraCreditMinor`) of any exchange of it, oldest first. A sale with no debt for this customer must have 0 here. |
+| `recordedAt` | When it was confirmed (phone clock, UTC ISO 8601). |
+
+**Exchanges only:**
+
+| Field | Rules |
+|---|---|
+| `outItems` | 1–100 items going out: any product or size, **priced exactly like a sale line** (see `sale.create`): `itemId` (UUID; also its `exchange_out` movement's ID), `productId`, `sizeId`, `quantityUnits`, `productVersion` or `productEditOpId`, `sizeVersion` or `sizeEditOpId`, `setPriceMinor` (the set price of that version **for the original sale's `priceType`**), `agreedPriceMinor` (a different price needs `priceNote`), `lineTotalMinor` (the sale rule). Errors as for sales: `PRICE_VERSION_MISMATCH`, `UNKNOWN_PRICE_VERSION`, `NOT_FOUND`; a wrong line total is `CORRECTION_TOTALS_MISMATCH` (`fields.outItems.N.lineTotalMinor`). |
+| `valueOutMinor` | Σ `outItems[].lineTotalMinor`. |
+| `extraPaidMinor`, `extraPaidMethod` | When what goes out is worth **more** than what comes back: what the customer pays **now**, and how (a payment-method code; `methodDisabled` if switched off). |
+| `extraCreditMinor` | The rest of that difference **on credit** (needs `customerId`): a new debt for the customer, counted from this exchange's `recordedAt`. |
+
+**The two directions of an exchange.** `extraPaidMinor + extraCreditMinor` must equal `max(valueOutMinor − valueInMinor, 0)`; `debtReducedMinor + refundMinor + keptAsCreditMinor + noRefundMinor` must equal `max(valueInMinor − valueOutMinor, 0)` (so for a dearer swap they're all 0, and for a cheaper one the extra fields are 0). The cheaper side is settled **exactly like a return**: off that sale's debt first, then money back, credit or no refund. An even swap (size 40 for 41 at the same price) has everything 0.
+
+**How the app settles a return (Decision 3-10, AC30):** with what the phone knows, (1) take the value **off what's still owed on that same sale first** (automatic, not a choice; the phone knows a sale's credit part and the repayments and returns it has for it), (2) then **money back** (cash or MoMo) up to what was paid for that sale (its payments, repayments of its debts, and money paid in its exchanges, less refunds already given), (3) then **kept as credit** or **no refund** (with a note). Show the split before confirming: "GH₵ 40.00 off what Ama owes for this sale, GH₵ 60.00 back in cash." The parts must add up exactly.
+
+**What the server does:** recalculates the values and the debt part (`CORRECTION_TOTALS_MISMATCH` if they differ), saves the correction with its items, a `return_in` stock movement per item (and a `removal` with reason `damaged` for a damaged one), registers the receipt number, and updates the customer's balance (the debt part reduces **only that sale's** debt; if that debt is already paid, the rest becomes credit: "Shop owes Ama…"). **Never refused for what happened at the stall** (the money or goods have already changed hands); instead flagged:
+
+| Flag | When | Who sees it |
+|---|---|---|
+| `overReturn` | More of a line came back (counting every earlier return the **server** has) than was sold: two phones returned the same item offline (Decision 3-11). The second to arrive is flagged; stock follows both until a count. | Owner, manager |
+| `refundCheck` | Money back more than was paid for that sale (less earlier refunds, flagged ones included), or money back while debt on that sale was still owed. The amount over is kept as `refundExcessMinor` in the correction row. | Owner, manager |
+| `afterReturnPeriod` | The sale is older than the business's `returnPeriodDays` (business days, sale date to correction date; Decision 3-2). The phone warns "This sale is 12 days old" and asks to confirm. | Owner, manager |
+| `methodDisabled` | Money back in a method the business has switched off. | Owner, manager |
+| `afterDayClose` | It arrived after its day was closed for that shop (since BE12). | Owner, manager |
+| `belowZeroOnArrival` | Exchanges: an item going out took its stock below zero (never refused; as for sales). | Everyone who sees the correction |
+| `belowCost` | Exchanges: an item went out below its cost. | **Owner only** |
+| `olderPrice` | Exchanges: an item went out at an older version's price. | Owner, manager |
+| `roundedLine` | Exchanges: an item's half-yard total was rounded. | Owner, manager |
+| `clockSkew` | As for sales. | Everyone who sees the correction |
+
+- **No reversal of a correction.** A mistaken return is fixed with a **new record**: goods that came back by mistake go out again as a **new sale** (at the right price, with a note); goods still unreturned can be returned later. Explain it in Help.
+- **Result (`saved`):** `{ "correctionId": "3d9c…", "receiptNumber": "K7M-0051", "valueInMinor": 12505, "valueOutMinor": 0, "debtReducedMinor": 763, "extraPaidMinor": 0, "extraCreditMinor": 0, "flags": { … } }` (`flags`: only those this person may see).
+- **Stock:** an exchange's items coming back are `exchange_in` movements (a return's are `return_in`), damaged ones then removed; items going out are `exchange_out` (`quantityUnits` negative). Never refused for short stock.
+- **Rejected:** `FORBIDDEN`, `INVALID_PAYLOAD`, `VALIDATION_FAILED` (`fields`: `customerId`, `items.N.priceMinor`, `items.N.priceNote`, `items.N.removalId`, `items.N.saleItemId`, `outItems.N.priceNote`, `outItems.N.quantityUnits`, `debtReducedMinor`, `note`, `refundMethod`, `extraPaidMethod`), `NOT_FOUND`, `CORRECTION_TOTALS_MISMATCH`, `PRICE_VERSION_MISMATCH`, `UNKNOWN_PRICE_VERSION`, `RECEIPT_NUMBER_TAKEN`, `RECEIPT_NUMBER_INVALID`, `PAYMENT_METHOD_UNKNOWN`, `ID_TAKEN`. Each is permanent: "Needs attention".
+
+#### `expenseCategory.upsert`
+
+Adds a category of expenses (Market levy, Transport, Porters…), or edits one (Epic 6b AC2, AC3). An editable record, like products: "last change received wins, with history".
+
+- **Who:** **adding**: every role (the app creates a starter category the first time it's used). **Editing** (rename, hide): owner and manager (associates: `FORBIDDEN`). **Since:** BE11.
+- **Add:** `{ "categoryId": "1e2f…", "baseVersion": null, "fields": { "name": "Porters" } }`. **Edit:** `{ "categoryId": "1e2f…", "baseVersion": 1, "fields": { "isActive": false } }`.
+
+| Field | Rules |
+|---|---|
+| `categoryId` | UUID made on the phone. |
+| `baseVersion` | `null` to add; the version edited, to edit. Editing an unknown category: `NOT_FOUND`. |
+| `fields.name` | 1–60 characters (trimmed, double spaces removed). **Required to add.** |
+| `fields.isActive` | `false` hides it (no longer offered; past expenses keep its name); `true` shows it again. Never deleted. |
+
+- **Starter categories (owner's decision, Option A):** the app offers a ready-made list **in the person's language** (Market levy, Transport, Porters, Food…). When one is used for the first time, the app first looks **locally** for an existing category with that name (ignoring capitals and spaces) and uses it; only if there's none does it create one with `expenseCategory.upsert`, **before** the `expense.create` in the outbox.
+- **Result (`saved`):** `{ "categoryId": "1e2f…", "version": 1, "warnings": [] }`.
+- **Warning** (saved anyway): **`EXPENSE_CATEGORY_DUPLICATE`** with `categoryId`, when another category of the business has the same name (two phones created it offline). Show "You already have a category with this name"; both stay usable.
+- **Rejected:** `FORBIDDEN`, `INVALID_PAYLOAD`, `VALIDATION_FAILED`, `NOT_FOUND`, `ID_TAKEN`.
+
+#### `expense.create`
+
+Money paid out of the shop's cash or MoMo (Epic 6b), or a **reversal** of a wrong one. A **permanent record**: never changed or deleted. No receipt.
+
+- **Who:** **every role** records expenses (an associate paying porters or the levy from their cash, owner's decision 30 Nov 2026). **Reversals: owner and manager** (associates: `FORBIDDEN`; show "Ask the manager"). **Since:** BE11.
+- **An expense:**
+
+  ```json
+  { "expenseId": "4c5d…", "locationId": "c5ba…", "categoryId": "1e2f…", "description": "Two porters", "amountMinor": 2000, "method": "cash", "spentOn": null, "recordedAt": "2026-11-30T09:30:00.000Z" }
+  ```
+
+- **A reversal** (cancels the original **in full**; the server copies its amount, method, category and description; then record the right amount as a new expense):
+
+  ```json
+  { "expenseId": "5d6e…", "locationId": "c5ba…", "correctsExpenseId": "4c5d…", "correctionReason": "Typed 200 instead of 20", "recordedAt": "2026-11-30T10:00:00.000Z" }
+  ```
+
+| Field | Rules |
+|---|---|
+| `expenseId` | UUID made on the phone. |
+| `locationId` | The shop. |
+| `categoryId` | A category of the business, or `null`. A **hidden** one is still accepted (it may have been hidden while the phone was offline). Unknown: `NOT_FOUND`. |
+| `description` | 1–200 characters, or `null`. **A category or a description is required** (`VALIDATION_FAILED`, `fields.description`). |
+| `amountMinor` | Integer ≥ 1, at most 1,000,000 in the business's currency (`VALIDATION_FAILED`, `fields.amountMinor`). |
+| `method` | A payment-method code (`cash`, `mobile_money`). Unknown: `PAYMENT_METHOD_UNKNOWN`; a real method the business has switched off: saved and flagged `methodDisabled`. |
+| `spentOn` | Optional business date (`YYYY-MM-DD`): the day it was really paid (AC9), from **7 days before the day the phone recorded it up to that day**, and never after the server's today (`VALIDATION_FAILED`, `fields.spentOn`: "Choose today or a day up to 7 days back, never in the future."). Offer today, yesterday… up to 7 days back. |
+| `correctsExpenseId`, `correctionReason` | Reversal only: the expense to cancel and why (1–200 characters). A reversal sends **nothing else** (no amount, method, category, description or `spentOn`: `VALIDATION_FAILED`). Once only (`ALREADY_REVERSED`); a reversal can't be reversed (`CANNOT_REVERSE_A_REVERSAL`). |
+| `recordedAt` | When it was confirmed (phone clock, UTC ISO 8601). |
+
+- **The business day it counts on** (`businessDate` in the result and the pull row): `spentOn` when given, else the day of `recordedAt` in the business's time zone. A **reversal counts on its own day** (the money was corrected that day). The daily summary (BE12) uses it: an expense lowers that day's expected cash or MoMo, and the owner's profit; a reversal adds it back on its day.
+- **Result (`saved`):** `{ "expenseId": "4c5d…", "businessDate": "2026-11-30", "flags": { … } }` (`flags`: only those this person may see).
+- **Rejected:** `FORBIDDEN`, `INVALID_PAYLOAD`, `VALIDATION_FAILED` (`fields`: `description`, `amountMinor`, `method`, `spentOn`, `correctionReason`), `NOT_FOUND`, `PAYMENT_METHOD_UNKNOWN`, `ALREADY_REVERSED`, `CANNOT_REVERSE_A_REVERSAL`, `ID_TAKEN`.
+
+#### `dayClose.create`
+
+The owner or a manager **closes the day** for a shop (Epic 6 AC7–AC10): what they **counted** for each payment method, next to what the **phone expected** at that moment (worked out with **the day rule** from the rows it holds), and the optional **"Change I started with"** (cash only). Works offline. A **permanent record**: never changed. A wrong close is fixed by **closing the same day again**.
+
+- **Who:** owner and manager (associates: `FORBIDDEN`). **Since:** BE12.
+- **Payload:**
+
+  ```json
+  {
+    "dayCloseId": "e1f2…", "locationId": "c5ba…", "businessDate": "2026-12-01", "startingCashMinor": 2000,
+    "lines": [
+      { "method": "cash", "expectedMinor": 15500, "countedMinor": 15000, "differenceReason": "wrong_change", "differenceNote": null },
+      { "method": "mobile_money", "expectedMinor": 9000, "countedMinor": 9000 }
+    ],
+    "notes": null, "replacesDayCloseId": null, "replaceReason": null, "recordedAt": "2026-12-01T18:05:00.000Z"
+  }
+  ```
+
+| Field | Rules |
+|---|---|
+| `dayCloseId` | UUID made on the phone. |
+| `locationId` | The shop (`NOT_FOUND` if not in this business). |
+| `businessDate` | The day closed (`YYYY-MM-DD`, business time zone): **today or up to 7 days before** the day of `recordedAt`, and never after the server's today (`VALIDATION_FAILED`, `fields.businessDate`: "Close today or a day up to 7 days back, never a day in the future."). |
+| `startingCashMinor` | "Change I started with": integer ≥ 0, or `null`/left out (none). **Cash only**: it needs a `cash` line (`fields.startingCashMinor`). Fill it in from the **last close's** `startingCashMinor`; the person can change it. It's added to the expected cash. |
+| `lines` | 1–10, **one per payment method counted**, each method once (offer every method in the business's `paymentMethods`). Unknown method: `PAYMENT_METHOD_UNKNOWN`. |
+| `lines[].expectedMinor` | What the phone expected for that method when the person closed: the day rule's `expectedMinor` **with** this close's `startingCashMinor` (may be below zero). |
+| `lines[].countedMinor` | What was counted (integer ≥ 0). |
+| `lines[].differenceReason` | **Required when counted ≠ expected**, refused when they match: `wrong_change`, `expense_not_recorded`, `counted_wrong`, `unknown`, `other` (see Enums). |
+| `lines[].differenceNote` | 1–200 characters; **required for `other`** ("Write what happened."); only with a reason. |
+| `notes` | Optional, 1–200 characters. |
+| `replacesDayCloseId`, `replaceReason` | **Close again** (AC9): the close **in effect** the phone shows for this shop and day, and why (1–200 characters). Both or neither. Unknown close: `NOT_FOUND`; a close of another shop or day: `VALIDATION_FAILED`. |
+| `recordedAt` | When it was confirmed (phone clock, UTC ISO 8601). |
+
+- **What the server does:** under a lock on the shop, gives the close the next **`closeNumber`** for that shop and day (1, 2, 3…), and stores in `replacesDayCloseId` the close it really replaced (the one in effect when it arrived). **Two closes at once** (AC10): if the phone named no close (or an older one) but another close is already in effect, the close is **still saved** as the next one and flagged **`closedTwice`** ("Closed twice: check which count is right"). No count is ever lost.
+- **Result (`saved`):** `{ "dayCloseId": "e1f2…", "businessDate": "2026-12-01", "closeNumber": 1, "replacesDayCloseId": null, "flags": { "closedTwice": false, "clockSkew": false } }`.
+- **Records that arrive later** for a closed day still count on their own day and are flagged `afterDayClose`; the close never changes (see `GET /api/reports/day`, `arrivedAfterClose`).
+- **Rejected:** `FORBIDDEN`, `INVALID_PAYLOAD` (e.g. a counted amount below zero), `VALIDATION_FAILED` (`fields`: `businessDate`, `lines.N.method`, `lines.N.differenceReason`, `lines.N.differenceNote`, `startingCashMinor`, `replaceReason`, `replacesDayCloseId`), `NOT_FOUND`, `PAYMENT_METHOD_UNKNOWN`, `ID_TAKEN`.
+
+#### `reminder.record`
+
+The owner or a manager **tapped Send** on a reminder in "Remind today" (Epic 5 AC4). It means exactly that: the app opened WhatsApp or SMS with the message and the person tapped Send; **the app can't confirm delivery**. Show it as "Reminder sent today" / "Reminder sent N days ago". A sales associate's **"Send balance" is not a reminder and is never recorded**. Not money: it never changes a balance. Insert only, never changed.
+
+- **Who:** owner and manager (associates: `FORBIDDEN`). **Since:** BE13.
+- **Payload:**
+
+  ```json
+  { "reminderId": "5c7e…", "customerId": "7c1d…", "channel": "whatsapp", "recordedAt": "2026-11-18T09:30:00.000Z" }
+  ```
+
+| Field | Rules |
+|---|---|
+| `reminderId` | UUID made on the phone when Send is tapped. |
+| `customerId` | A customer of this business (otherwise `NOT_FOUND`). Accepted whatever the customer owes now. |
+| `channel` | `whatsapp` or `sms`. |
+| `recordedAt` | When Send was tapped (phone clock, UTC ISO 8601). It's the time the reminder rule uses. |
+
+- Save it in the outbox **and** use it in the phone's own "Remind today" straight away (the customer leaves the list at once, offline too).
+- **Result (`saved`):** `{ "reminderId": "5c7e…", "customerId": "7c1d…", "flags": { "clockSkew": false } }`.
+- **Rejected:** `FORBIDDEN`, `INVALID_PAYLOAD`, `NOT_FOUND`, `ID_TAKEN`.
+
+---
+
+## The reminder rule (server and phone)
+
+"Remind today" (Epic 5, owner and manager) is **built on the phone from pulled rows**, so it works offline from the last sync; the server uses **this exact rule** for `GET /api/reports/reminders` (a check). Days are **business dates in the business's time zone** (`me.businesses[].timezone`), never UTC and never 24-hour periods: a "day" is a date (`YYYY-MM-DD`), and the number of days between two dates is how many midnights lie between them.
+
+`today` = the business date now (server-corrected time). A customer is **due** when **all four** hold:
+
+1. **They owe:** `balanceMinor > 0` (the `customer` row). Paid in full (0) or in credit (below 0): never due.
+2. **The oldest unpaid debt is at least 7 days old:** `daysOwed ≥ 7`, where `daysOwed` = days from the business date of `oldestUnpaidAt` (the `customer` row; a debt brought forward starts at the start of its `owedSince` day) to `today`.
+3. **No reminder in the last 7 days:** the customer has no reminder, or the days from the business date of the **latest** reminder's `recordedAt` to `today` are **≥ 7**. "Latest" means the largest `recordedAt` among the `reminder` rows **plus this phone's own unsent `reminder.record` operations**, in any order.
+4. **Not paused:** `remindersPausedUntil` is `null`, or `today ≥ remindersPausedUntil` (paused "until 5 Dec" means due again **on** 5 Dec).
+
+Show the due customers **oldest debt first** (`daysOwed` largest first; then by name), each with what they owe, "Owed for N days" and, if any, "Reminder sent N days ago". A customer's unsent sales and repayments on this phone change their balance only after the server has them (see "How a customer's balance is worked out"), so the list uses the server's `balanceMinor`, like everywhere else.
+
+**Shared test fixtures.** The server tests its rule against exactly these cases (`tests/fixtures/reminder-rule.json`); the app must test its copy against them too. For each case: `due`, `daysOwed` (`null` when nothing is owed) and `lastRemindedAt`, from `customer`, `reminders` (the `recordedAt` values), `now` and `timeZone`. The answers must not depend on the order of the reminders.
+
+<!-- reminder-rule-fixtures:start -->
+```json
+{
+  "about": "Shared fixtures for the reminder rule (server src/services/reminderRule.js and the phone app). docs/api.md shows this exact JSON; a test keeps them identical.",
+  "cases": [
+    {
+      "name": "6 days owed: not yet",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-11-12T09:00:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": false,
+        "daysOwed": 6,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "7 days owed, never reminded: due",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-11-11T09:00:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [],
+      "now": "2026-11-18T08:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": true,
+        "daysOwed": 7,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "days are business dates, not 24-hour periods: 23:50 on the 11th to 00:10 on the 18th is 7 days",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-11-11T23:50:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [],
+      "now": "2026-11-18T00:10:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": true,
+        "daysOwed": 7,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "the business's time zone, not UTC: in Lagos (UTC+1) the debt started on the 11th and it's still the 17th",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-11-10T23:30:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [],
+      "now": "2026-11-17T22:30:00.000Z",
+      "timeZone": "Africa/Lagos",
+      "expect": {
+        "due": false,
+        "daysOwed": 6,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "paid in full: never due",
+      "customer": {
+        "balanceMinor": 0,
+        "oldestUnpaidAt": null,
+        "remindersPausedUntil": null
+      },
+      "reminders": [],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": false,
+        "daysOwed": null,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "in credit (balance below zero): never due",
+      "customer": {
+        "balanceMinor": -2000,
+        "oldestUnpaidAt": null,
+        "remindersPausedUntil": null
+      },
+      "reminders": [],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": false,
+        "daysOwed": null,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "a debt brought forward from 40 days ago, never reminded: due",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-09T00:00:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": true,
+        "daysOwed": 40,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "reminded 3 days ago: not again yet",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-29T09:00:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [
+        "2026-11-15T16:00:00.000Z"
+      ],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": false,
+        "daysOwed": 20,
+        "lastRemindedAt": "2026-11-15T16:00:00.000Z"
+      }
+    },
+    {
+      "name": "reminded 7 days ago: due again",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-29T09:00:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [
+        "2026-11-11T18:00:00.000Z"
+      ],
+      "now": "2026-11-18T07:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": true,
+        "daysOwed": 20,
+        "lastRemindedAt": "2026-11-11T18:00:00.000Z"
+      }
+    },
+    {
+      "name": "several reminders in any order: only the latest counts",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-01T09:00:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [
+        "2026-11-14T09:00:00.000Z",
+        "2026-10-20T09:00:00.000Z",
+        "2026-11-04T09:00:00.000Z"
+      ],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": false,
+        "daysOwed": 48,
+        "lastRemindedAt": "2026-11-14T09:00:00.000Z"
+      }
+    },
+    {
+      "name": "a missed week isn't lost: last reminded 16 days ago, still due",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-01T09:00:00.000Z",
+        "remindersPausedUntil": null
+      },
+      "reminders": [
+        "2026-11-02T09:00:00.000Z"
+      ],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": true,
+        "daysOwed": 48,
+        "lastRemindedAt": "2026-11-02T09:00:00.000Z"
+      }
+    },
+    {
+      "name": "paused until a later date: not due",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-01T09:00:00.000Z",
+        "remindersPausedUntil": "2026-12-05"
+      },
+      "reminders": [],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": false,
+        "daysOwed": 48,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "paused until today: due again today",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-01T09:00:00.000Z",
+        "remindersPausedUntil": "2026-11-18"
+      },
+      "reminders": [],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": true,
+        "daysOwed": 48,
+        "lastRemindedAt": null
+      }
+    },
+    {
+      "name": "paused until a past date: the pause is over",
+      "customer": {
+        "balanceMinor": 30000,
+        "oldestUnpaidAt": "2026-10-01T09:00:00.000Z",
+        "remindersPausedUntil": "2026-11-01"
+      },
+      "reminders": [],
+      "now": "2026-11-18T10:00:00.000Z",
+      "timeZone": "Africa/Accra",
+      "expect": {
+        "due": true,
+        "daysOwed": 48,
+        "lastRemindedAt": null
+      }
+    }
+  ]
+}
+```
+<!-- reminder-rule-fixtures:end -->
+
+---
+
+## The day rule (server and phone)
+
+Today, Close the day and `GET /api/reports/day` all use **this exact rule** for a business day's money (Epic 6). The phone runs it **offline** on the rows it holds (owner and manager: everything pulled; an associate: **only their own records**, AC13), plus its own **unsent** records marked "Updating…" (AC14). The figures include only what has reached that phone; other phones' unsent records count once they sync. All integers; days are **business dates** in the business's time zone.
+
+**Input:** `date`, `timeZone`, `paymentMethods` (the business's, in order), `startingCashMinor` (the "Change I started with" of the close in effect, or of the close being made; `null` for none), and the rows, with these fields from their pull rows: `sales` (`recordedBy`, `recordedAt`, `subtotalMinor`, `creditMinor`, `payments[].method`/`amountMinor`, `items[].quantityUnits`/`unitScale`/`lineTotalMinor`/`unitCostMinor`), `corrections` (`type`, `recordedBy`, `recordedAt`, `valueInMinor`, `valueOutMinor`, `refundMinor`, `refundMethod`, `noRefundMinor`, `extraPaidMinor`, `extraPaidMethod`, `extraCreditMinor`, `items[].direction`/`condition`/`quantityUnits`/`unitScale`/`unitCostMinor`), `repayments` (`recordedBy`, `recordedAt`, `amountMinor`, `method`, `correctsRepaymentId`), `expenses` (`recordedBy`, `businessDate`, `amountMinor`, `method`, `correctsExpenseId`), `openingDebts` (`recordedAt`, `amountMinor`, `correctsOpeningDebtId`), `debtWriteOffs` (`recordedAt`, `amountMinor`, `correctsDebtWriteOffId`). Rows of other days may be passed: they're ignored. **Cost (owner only):** for an item **coming back** in a correction, `unitCostMinor` is the cost of the line it came from (the sale row's item named by `originalSaleItemId`, or the exchange item named by `originalCorrectionItemId`); for other roles leave costs out (profit isn't shown).
+
+1. **Which day:** sales, corrections, repayments, debts brought forward and write-offs count on the business date of `recordedAt`; expenses on their `businessDate`. A **reversal counts on its own day**, with its amount **subtracted** (it cancels the original there).
+2. **Figures:** `salesCount`, `salesMinor` (Σ sale `subtotalMinor`), `creditGivenMinor` (Σ sale `creditMinor` + Σ exchange `extraCreditMinor`), `collectedMinor` (repayments − repayment reversals), `refundsMinor` (Σ `refundMinor`), `expensesMinor` (expenses − reversals), `broughtForwardMinor` (debts brought forward − reversals: **never** sales), `writtenOffMinor` (write-offs − reversals).
+3. **Per payment method** (`methods`, the business's methods first in its order, then any other that appears, such as one switched off since, alphabetically): `salesMinor` (sale payments), `collectedMinor`, `extraPaidMinor` (exchanges), `refundsMinor`, `expensesMinor`, `startingCashMinor` (`cash` only) and **`expectedMinor` = startingCash + sales + collected + extraPaid − refunds − expenses**.
+4. **By person** (`byPerson`, by `userId`, from `recordedBy`): `salesCount`, `salesMinor`, `creditGivenMinor`, `collectedMinor`, `refundsMinor`, `expensesMinor`, and per method `inMinor` (sale payments + collected + extra paid) and `outMinor` (refunds + expenses).
+5. **Profit (owner only)**, including credit sales not yet paid. A line's cost = `quantityUnits × unitCostMinor ÷ unitScale`, **rounded like a line total** (the sale rule). `salesProfitMinor` = Σ (line total − line cost). `correctionsMinor` = Σ per correction (`valueOutMinor` − `valueInMinor` + `noRefundMinor` + cost of items coming back **to stock** (`condition: "restock"`) − cost of items going out); a **damaged** item's cost doesn't come back (a loss at its price). `expensesMinor` as above. **`profitMinor` = salesProfit + corrections − expenses.** Any missing cost sets `incomplete: true` (that line adds nothing). Write-offs and stock losses are **not** taken off profit.
+
+**Shared test fixtures.** The server tests its rule against exactly these cases (`tests/fixtures/day-rule.json`; every figure was worked out by hand); the app must test its copy against them too. The answers must not depend on the order of the rows.
+
+<!-- day-rule-fixtures:start -->
+```json
+{
+  "about": "Shared fixtures for the day rule (server src/services/dayRule.js and the phone app). docs/api.md shows this exact JSON; a test keeps them identical. Every expected figure was worked out by hand.",
+  "cases": [
+    {
+      "name": "a simple day: cash and MoMo sales, a part-credit sale, a repayment, an expense, change in the drawer; records of other days ignored",
+      "input": {
+        "date": "2026-12-01", "timeZone": "Africa/Accra", "paymentMethods": ["cash", "mobile_money"], "startingCashMinor": 5000,
+        "sales": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-01T09:00:00.000Z", "subtotalMinor": 12000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 12000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 12000, "unitCostMinor": 8000 }] },
+          { "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-01T10:00:00.000Z", "subtotalMinor": 25000, "creditMinor": 5000,
+            "payments": [{ "method": "mobile_money", "amountMinor": 20000 }],
+            "items": [
+              { "quantityUnits": 2, "unitScale": 1, "lineTotalMinor": 22000, "unitCostMinor": 7000 },
+              { "quantityUnits": 5, "unitScale": 2, "lineTotalMinor": 3000, "unitCostMinor": 900 }
+            ] },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-11-30T20:00:00.000Z", "subtotalMinor": 9999, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 9999 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 9999, "unitCostMinor": null }] }
+        ],
+        "corrections": [],
+        "repayments": [
+          { "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-01T11:00:00.000Z", "amountMinor": 3000, "method": "cash", "correctsRepaymentId": null }
+        ],
+        "expenses": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-01", "amountMinor": 2000, "method": "cash", "correctsExpenseId": null },
+          { "recordedBy": "22222222-2222-4222-8222-222222222222", "businessDate": "2026-11-30", "amountMinor": 500, "method": "cash", "correctsExpenseId": null }
+        ],
+        "openingDebts": [], "debtWriteOffs": []
+      },
+      "expect": {
+        "date": "2026-12-01", "salesCount": 2, "salesMinor": 37000, "creditGivenMinor": 5000, "collectedMinor": 3000, "refundsMinor": 0,
+        "expensesMinor": 2000, "broughtForwardMinor": 0, "writtenOffMinor": 0,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 5000, "salesMinor": 12000, "collectedMinor": 3000, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 2000, "expectedMinor": 18000 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 20000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 20000 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 1, "salesMinor": 12000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 0, "expensesMinor": 2000,
+            "methods": [{ "method": "cash", "inMinor": 12000, "outMinor": 2000 }] },
+          { "userId": "22222222-2222-4222-8222-222222222222", "salesCount": 1, "salesMinor": 25000, "creditGivenMinor": 5000, "collectedMinor": 3000, "refundsMinor": 0, "expensesMinor": 0,
+            "methods": [{ "method": "cash", "inMinor": 3000, "outMinor": 0 }, { "method": "mobile_money", "inMinor": 20000, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 12750, "correctionsMinor": 0, "expensesMinor": 2000, "profitMinor": 10750, "incomplete": false }
+      }
+    },
+    {
+      "name": "reversals count on their own day; debts brought forward and write-offs are their own lines, not sales or profit",
+      "input": {
+        "date": "2026-12-02", "timeZone": "Africa/Accra", "paymentMethods": ["cash", "mobile_money"], "startingCashMinor": null,
+        "sales": [], "corrections": [],
+        "repayments": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-01T10:00:00.000Z", "amountMinor": 5000, "method": "mobile_money", "correctsRepaymentId": null },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-02T09:00:00.000Z", "amountMinor": 5000, "method": "mobile_money", "correctsRepaymentId": "r0000000-0000-4000-8000-000000000001" },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-02T09:30:00.000Z", "amountMinor": 500, "method": "mobile_money", "correctsRepaymentId": null }
+        ],
+        "expenses": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-01", "amountMinor": 2000, "method": "cash", "correctsExpenseId": null },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-02", "amountMinor": 2000, "method": "cash", "correctsExpenseId": "e0000000-0000-4000-8000-000000000001" },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-02", "amountMinor": 200, "method": "cash", "correctsExpenseId": null }
+        ],
+        "openingDebts": [
+          { "recordedAt": "2026-12-02T08:00:00.000Z", "amountMinor": 30000, "correctsOpeningDebtId": null },
+          { "recordedAt": "2026-12-02T08:30:00.000Z", "amountMinor": 10000, "correctsOpeningDebtId": "o0000000-0000-4000-8000-000000000001" }
+        ],
+        "debtWriteOffs": [
+          { "recordedAt": "2026-12-02T12:00:00.000Z", "amountMinor": 4000, "correctsDebtWriteOffId": null }
+        ]
+      },
+      "expect": {
+        "date": "2026-12-02", "salesCount": 0, "salesMinor": 0, "creditGivenMinor": 0, "collectedMinor": -4500, "refundsMinor": 0,
+        "expensesMinor": -1800, "broughtForwardMinor": 20000, "writtenOffMinor": 4000,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 0, "salesMinor": 0, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": -1800, "expectedMinor": 1800 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 0, "collectedMinor": -4500, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": -4500 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 0, "salesMinor": 0, "creditGivenMinor": 0, "collectedMinor": -4500, "refundsMinor": 0, "expensesMinor": -1800,
+            "methods": [{ "method": "cash", "inMinor": 0, "outMinor": -1800 }, { "method": "mobile_money", "inMinor": -4500, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 0, "correctionsMinor": 0, "expensesMinor": -1800, "profitMinor": 1800, "incomplete": false }
+      }
+    },
+    {
+      "name": "returns and exchanges: a refund, a damaged return with no refund, a dearer exchange paid partly by MoMo and partly on credit",
+      "input": {
+        "date": "2026-12-03", "timeZone": "Africa/Accra", "paymentMethods": ["cash", "mobile_money"], "startingCashMinor": 0,
+        "sales": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-03T08:00:00.000Z", "subtotalMinor": 30000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 30000 }],
+            "items": [
+              { "quantityUnits": 2, "unitScale": 1, "lineTotalMinor": 20000, "unitCostMinor": 6000 },
+              { "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 10000, "unitCostMinor": 7000 }
+            ] }
+        ],
+        "corrections": [
+          { "type": "return", "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-03T09:00:00.000Z",
+            "valueInMinor": 10000, "valueOutMinor": 0, "refundMinor": 10000, "refundMethod": "cash", "noRefundMinor": 0,
+            "extraPaidMinor": 0, "extraPaidMethod": null, "extraCreditMinor": 0,
+            "items": [{ "direction": "in", "condition": "restock", "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 6000 }] },
+          { "type": "return", "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-03T10:00:00.000Z",
+            "valueInMinor": 10000, "valueOutMinor": 0, "refundMinor": 0, "refundMethod": null, "noRefundMinor": 10000,
+            "extraPaidMinor": 0, "extraPaidMethod": null, "extraCreditMinor": 0,
+            "items": [{ "direction": "in", "condition": "damaged", "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 7000 }] },
+          { "type": "exchange", "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-03T11:00:00.000Z",
+            "valueInMinor": 10000, "valueOutMinor": 15000, "refundMinor": 0, "refundMethod": null, "noRefundMinor": 0,
+            "extraPaidMinor": 3000, "extraPaidMethod": "mobile_money", "extraCreditMinor": 2000,
+            "items": [
+              { "direction": "in", "condition": "restock", "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 6000 },
+              { "direction": "out", "condition": null, "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 9000 }
+            ] }
+        ],
+        "repayments": [], "expenses": [], "openingDebts": [], "debtWriteOffs": []
+      },
+      "expect": {
+        "date": "2026-12-03", "salesCount": 1, "salesMinor": 30000, "creditGivenMinor": 2000, "collectedMinor": 0, "refundsMinor": 10000,
+        "expensesMinor": 0, "broughtForwardMinor": 0, "writtenOffMinor": 0,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 0, "salesMinor": 30000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 10000, "expensesMinor": 0, "expectedMinor": 20000 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 0, "collectedMinor": 0, "extraPaidMinor": 3000, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 3000 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 1, "salesMinor": 30000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 10000, "expensesMinor": 0,
+            "methods": [{ "method": "cash", "inMinor": 30000, "outMinor": 10000 }] },
+          { "userId": "22222222-2222-4222-8222-222222222222", "salesCount": 0, "salesMinor": 0, "creditGivenMinor": 2000, "collectedMinor": 0, "refundsMinor": 0, "expensesMinor": 0,
+            "methods": [{ "method": "mobile_money", "inMinor": 3000, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 11000, "correctionsMinor": -2000, "expensesMinor": 0, "profitMinor": 9000, "incomplete": false }
+      }
+    },
+    {
+      "name": "the business's time zone (Lagos, UTC+1): 23:30 UTC is already the next day; a missing cost makes profit incomplete; a switched-off method gets its own line",
+      "input": {
+        "date": "2026-12-04", "timeZone": "Africa/Lagos", "paymentMethods": ["cash"], "startingCashMinor": 1000,
+        "sales": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-03T23:30:00.000Z", "subtotalMinor": 5000, "creditMinor": 0,
+            "payments": [{ "method": "mobile_money", "amountMinor": 5000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 5000, "unitCostMinor": null }] },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-04T23:30:00.000Z", "subtotalMinor": 7000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 7000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 7000, "unitCostMinor": 1000 }] },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-04T10:00:00.000Z", "subtotalMinor": 4000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 4000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 2, "lineTotalMinor": 4000, "unitCostMinor": 5001 }] }
+        ],
+        "corrections": [], "repayments": [], "expenses": [], "openingDebts": [], "debtWriteOffs": []
+      },
+      "expect": {
+        "date": "2026-12-04", "salesCount": 2, "salesMinor": 9000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 0,
+        "expensesMinor": 0, "broughtForwardMinor": 0, "writtenOffMinor": 0,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 1000, "salesMinor": 4000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 5000 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 5000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 5000 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 2, "salesMinor": 9000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 0, "expensesMinor": 0,
+            "methods": [{ "method": "cash", "inMinor": 4000, "outMinor": 0 }, { "method": "mobile_money", "inMinor": 5000, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 1499, "correctionsMinor": 0, "expensesMinor": 0, "profitMinor": 1499, "incomplete": true }
+      }
+    }
+  ]
+}
+```
+<!-- day-rule-fixtures:end -->
 
 ---
 
@@ -1500,16 +2364,22 @@ Every row type a pull can return. `data` holds only the fields listed; the serve
 | `settings` | ✅ | ✅ | ✅ |
 | `location` | ✅ | ✅ | ✅ |
 | `membership` | ✅ | ✗ | ✗ |
+| `teamMember` | ✅ | ✅ | ✗ |
 | `device` | ✅ | ✗ | ✗ |
 | `product` | ✅ with `costMinor` | ✅ **no `costMinor`** | ✅ **no `costMinor`** |
 | `size` | ✅ with `costMinor` | ✅ **no `costMinor`** | ✅ **no `costMinor`** |
 | `stockMovement` | ✅ all fields | ✅ all fields | ✅ **only** `id`, `locationId`, `productId`, `sizeId`, `quantityUnits`, `recordedAt`, `receivedAt` |
 | `stockCount` | ✅ all fields | ✅ all fields | ✅ **only** `id`, `locationId`, `productId`, `sizeId`, `countedUnits`, `recordedAt`, `receivedAt` |
 | `customer` | ✅ | ✅ | ✅ (balance and limit, to sell and collect) |
+| `correction` | ✅ all, every flag | ✅ all, no cost, no `belowCost` | ✅ **those they recorded or that correct their own sales**, no cost, only `clockSkew` and `belowZeroOnArrival` |
 | `sale` | ✅ all, with `unitCostMinor` and every flag | ✅ all, **no cost**, no `belowCost` | ✅ **their own sales only**, no cost, only `belowZeroOnArrival` and `clockSkew` |
 | `repayment` | ✅ all, with reversals | ✅ all, with reversals | ✅ **their own only, no reversals**; flags: only `clockSkew` |
 | `debtWriteOff` | ✅ | ✅ | ✗ (sees the balance only) |
 | `openingDebt` | ✅ | ✅ | ✗ (sees the balance only) |
+| `reminder` | ✅ | ✅ | ✗ (no "Remind today") |
+| `dayClose` | ✅ | ✅ | ✗ (no "Close the day") |
+| `expenseCategory` | ✅ | ✅ | ✅ (names, to pick one) |
+| `expense` | ✅ all, with reversals | ✅ all, with reversals | ✅ **their own only, never a reversal**; flags: only `clockSkew` |
 
 Managers and associates learn their own role and business from `GET /api/auth/me`; the phone's copy of a role is for display only (the server checks it on every request).
 
@@ -1538,6 +2408,14 @@ Managers and associates learn their own role and business from `GET /api/auth/me
 
 `id` is the `membershipId`. For an invitation (`status` `invited`, or `declined`/`removed` before it was accepted) `name` is **the name the owner typed** and `userId` is `null`: never the account's own details.
 
+**`teamMember`** (owner and managers; since 17 Nov 2026): the **names** of the business's people, so the app can show who recorded a sale, a stock change or a repayment (the `recordedBy`, `updatedBy` and `changedBy` user IDs in other rows).
+
+```json
+{ "userId": "8c7b…", "name": "Kofi Boateng", "role": "associate", "active": true }
+```
+
+Keyed by `userId` (a newer row for the same `userId` replaces the old one). `active: false` once the person was removed: keep showing their name on what they recorded. Only people who **joined** (accepted, or added with a temporary password) are sent: a pending, declined or cancelled invitation never is, and the row **never** has a phone number or email. An associate gets no `teamMember` rows: on their phone, show "You" for their own records. Not in a manager's `GET /api/team` sense: managers still can't see or change the team list.
+
 **`device`** (owner only; the phone list, as in `GET /api/devices`):
 
 ```json
@@ -1555,7 +2433,9 @@ Managers and associates learn their own role and business from `GET /api/auth/me
 {
   "id": "d521…", "name": "Black sandal", "type": "shoes", "unit": "pair", "unitLabel": null, "unitScale": 1,
   "retailMinor": 12000, "wholesaleMinor": 10000, "costMinor": 8000,
-  "isHidden": false, "version": 2, "updatedBy": "407f…", "updatedAt": "2026-11-08T09:00:00.000Z"
+  "lowStockLevelUnits": null, "lowStockWarnings": true,
+  "isHidden": false, "photoId": "0b6f9a52-3e1d-4c47-9a8e-5d2c7b1f4e60",
+  "version": 2, "updatedBy": "407f…", "updatedAt": "2026-11-08T09:00:00.000Z"
 }
 ```
 
@@ -1602,16 +2482,19 @@ The `product` row also has (since BE7) `lowStockLevelUnits` (units, or `null` = 
 
 Work out its difference and "check this count" with the stock rule; they are not in the row.
 
-The owner's and managers' `stockMovement` rows also have `saleId` (since BE8): the sale a `sale` movement belongs to, `null` otherwise. A sale's movement has the sale line's `itemId` as its `id`.
+The owner's and managers' `stockMovement` rows also have `saleId` (since BE8): the sale a `sale` movement belongs to, `null` otherwise. A sale's movement has the sale line's `itemId` as its `id`. Since BE10 they also have `correctionId`: the correction a `return_in` (and a damaged return's `removal`) belongs to; a return's movement has the correction item's `itemId` as its `id`, and a damaged item's removal has its `removalId`.
 
 **`customer`** (everyone):
 
 ```json
 {
   "id": "7c1d…", "name": "Ama Owusu", "phone": "+233245551234", "language": "tw", "isHidden": false,
-  "creditLimitMinor": 50000, "balanceMinor": 763, "oldestUnpaidAt": "2026-11-12T09:15:00.000Z", "version": 1, "updatedAt": "…"
+  "creditLimitMinor": 50000, "balanceMinor": 763, "oldestUnpaidAt": "2026-11-12T09:15:00.000Z",
+  "remindersPausedUntil": null, "version": 1, "updatedAt": "…"
 }
 ```
+
+`remindersPausedUntil` (since BE13; a business date or `null`) is **only in the owner's and managers' rows**: associates have no "Remind today", so the field isn't there at all for them. With `balanceMinor`, `oldestUnpaidAt` and the `reminder` rows, it's everything the reminder rule needs.
 
 `balanceMinor` (what the customer owes; **below zero = in credit**, the shop owes them) and `oldestUnpaidAt` are **worked out by the server** (see "How a customer's balance is worked out"); the row comes again whenever they change. Show "Updating…" next to a balance while the phone has unsent sales for that customer (AC19). `creditLimitMinor` `null` = no limit. **Associates** use the balance and limit to warn and stop over-limit credit (AC16) but get no "Who owes" list (Decision 4-6).
 
@@ -1637,18 +2520,78 @@ The owner's and managers' `stockMovement` rows also have `saleId` (since BE8): t
 - `flags`: only the flags this person may see (Enums, "sale flag"); a flag the person may not see is **left out**, not `false`.
 - A sale never changes, so its row never comes twice except when re-pulled from 0.
 
+**`correction`** (owner and managers: all; an associate: those they recorded **or** that correct their own sales; since BE10), items inside:
+
+```json
+{
+  "id": "3d9c…", "receiptNumber": "K7M-0051", "type": "return", "locationId": "c5ba…", "deviceId": "3f1c…",
+  "originalSaleId": "2f6a…", "customerId": "7c1d…", "reason": "wrong_size", "note": null,
+  "valueInMinor": 12505, "valueOutMinor": 0, "debtReducedMinor": 763, "refundMinor": 11742, "refundMethod": "cash", "refundExcessMinor": 0,
+  "keptAsCreditMinor": 0, "noRefundMinor": 0, "extraPaidMinor": 0, "extraPaidMethod": null, "extraCreditMinor": 0,
+  "flags": { "overReturn": false, "refundCheck": false, "afterReturnPeriod": false, "afterDayClose": false, "methodDisabled": false, "clockSkew": false },
+  "recordedBy": "407f…", "recordedAt": "…", "receivedAt": "…",
+  "items": [
+    { "id": "8e41…", "direction": "in", "originalSaleItemId": "91b0…", "productId": "d521…", "sizeId": "6c2e…",
+      "productName": "Black sandal", "sizeLabel": "42", "unit": "pair", "unitLabel": null, "unitScale": 1,
+      "originalCorrectionItemId": null, "quantityUnits": 1, "priceMinor": 11000, "lineValueMinor": 11000, "priceNote": null, "condition": "restock",
+      "productVersion": null, "sizeVersion": null, "setPriceMinor": null }
+  ]
+}
+```
+
+**`refundExcessMinor`** (owner and manager only; **not in an associate's rows**): how much of `refundMinor` went back **beyond the rules**, worked out when the correction arrived: `refundMinor` minus what was paid for that sale (its payments, repayments of its debts and money paid in its exchanges, less earlier refunds), never below 0 and **never more than this correction's own `refundMinor`** (an earlier over-refund is counted on its own correction, so a sale's excesses add up to exactly how much more went back than was paid). `0` when the money back was within the rules, including a correction flagged `refundCheck` only because debt on the sale was still owed; `null` for corrections saved before 30 Nov 2026. Never changes afterwards. An item coming back has `originalSaleItemId` (a sale line) **or** `originalCorrectionItemId` (an item that went out in an exchange), never both. A sale's state comes from its corrections: "Exchanged" if any is an exchange, else "Returned" when every line is fully returned, "Partly returned" otherwise. Items going out (`direction: "out"`) carry `productVersion`, `sizeVersion`, `setPriceMinor`, `priceMinor` (the agreed price), `priceNote` and, **for the owner only**, `unitCostMinor`; items coming back have `null` there and no cost. The extra-paid and exchange fields stay 0/`null` for returns. `flags`: only those this person may see. Never changed, so a row never comes twice except when re-pulled from 0.
+
 **`repayment`** (owner and managers: all; an associate: their own, never a reversal):
 
 ```json
 {
   "id": "5a1b…", "customerId": "7c1d…", "deviceId": "3f1c…", "receiptNumber": "K7M-0043", "amountMinor": 5000, "method": "mobile_money",
   "note": "MoMo ref 8812", "correctsRepaymentId": null, "correctionReason": null,
-  "flags": { "overpaid": false, "methodDisabled": false, "clockSkew": false },
+  "flags": { "overpaid": false, "methodDisabled": false, "afterDayClose": false, "clockSkew": false },
   "recordedBy": "407f…", "recordedAt": "…", "receivedAt": "…"
 }
 ```
 
 A reversal has `correctsRepaymentId` and `correctionReason`; show the original with "Corrected" and the reason under it. `flags` only those this person may see.
+
+**`reminder`** (owner and managers; since BE13): a reminder that was sent (Send tapped), for the reminder rule.
+
+```json
+{ "id": "5c7e…", "customerId": "7c1d…", "channel": "whatsapp", "flags": { "clockSkew": false }, "recordedBy": "407f…", "recordedAt": "2026-11-18T09:30:00.000Z", "receivedAt": "2026-11-18T09:30:04.000Z" }
+```
+
+Never changed, so a row with a known `id` never comes twice except when re-pulled from 0. Show "Reminder sent N days ago" from the customer's latest one (with `teamMember` for who sent it).
+
+**`expenseCategory`** (everyone; since BE11): `{ "id": "1e2f…", "name": "Porters", "isActive": true, "version": 1, "updatedAt": "…" }`. Offer only active ones; keep hidden ones for showing past expenses' names.
+
+**`expense`** (owner and managers: all, with reversals; an associate: their own, never a reversal; since BE11):
+
+```json
+{
+  "id": "4c5d…", "locationId": "c5ba…", "categoryId": "1e2f…", "description": "Two porters", "amountMinor": 2000, "method": "cash",
+  "spentOn": null, "businessDate": "2026-11-30", "correctsExpenseId": null, "correctionReason": null,
+  "flags": { "methodDisabled": false, "afterDayClose": false, "clockSkew": false },
+  "recordedBy": "407f…", "recordedAt": "…", "receivedAt": "…"
+}
+```
+
+`businessDate` is the day it counts on (above). A reversal has `correctsExpenseId` and `correctionReason`; show the original with "Reversed" and the reason under it. Never changed, so a row never comes twice except when re-pulled from 0.
+
+**`dayClose`** (owner and managers; since BE12): a close of a shop's day, its counted lines inside.
+
+```json
+{
+  "id": "e1f2…", "locationId": "c5ba…", "deviceId": "3f1c…", "businessDate": "2026-12-01", "closeNumber": 1,
+  "replacesDayCloseId": null, "replaceReason": null, "startingCashMinor": 2000, "notes": null,
+  "flags": { "closedTwice": false, "clockSkew": false }, "closedBy": "5d6e…", "recordedAt": "…", "receivedAt": "…",
+  "lines": [
+    { "method": "cash", "expectedMinor": 15500, "countedMinor": 15000, "differenceMinor": -500, "differenceReason": "wrong_change", "differenceNote": null },
+    { "method": "mobile_money", "expectedMinor": 9000, "countedMinor": 9000, "differenceMinor": 0, "differenceReason": null, "differenceNote": null }
+  ]
+}
+```
+
+The close **in effect** for a shop and day is the one with the highest `closeNumber`; show it with the earlier ones beneath it ("Closed again: [reason]"). `expectedMinor` is what the closing phone expected then; `differenceMinor` = counted − expected. Pre-fill the next close's "Change I started with" from the latest close's `startingCashMinor`. Never changed, so a row never comes twice except when re-pulled from 0.
 
 **`debtWriteOff`** (owner and managers): `{ "id", "customerId", "amountMinor", "reason", "note", "correctsDebtWriteOffId", "correctionReason", "recordedBy", "recordedAt", "receivedAt" }`. A reversal copies the original's reason and note.
 
@@ -1673,7 +2616,18 @@ A reversal has `correctsRepaymentId` and `correctionReason`; show the original w
 | count check (worked out) | `countCheck` | "Check this count: a sale near the count time arrived late" |
 | `priceType` | `retail`, `wholesale` | Retail, Wholesale |
 | write-off `reason` | `moved`, `died`, `disputed`, `other` | Moved away, Died, Disputed, Other |
-| repayment flag (who sees it) | `overpaid` (owner, manager), `methodDisabled` (owner, manager), `clockSkew` (everyone who sees it) | "More than was owed: the customer is in credit", "Paid with a method that was switched off", "The phone's clock looked wrong" |
+| repayment flag (who sees it) | `overpaid` (owner, manager), `methodDisabled` (owner, manager), `afterDayClose` (owner, manager; since BE12), `clockSkew` (everyone who sees it) | "More than was owed: the customer is in credit", "Paid with a method that was switched off", "Arrived after the day was closed", "The phone's clock looked wrong" |
 | customer warning | `CUSTOMER_PHONE_DUPLICATE` | "[name] already has this number" |
-| history entry `type` | `sale`, `repayment`, `repayment_reversal`, `write_off`, `write_off_reversal`, `opening_debt`, `opening_debt_reversal` | Sale, Repayment, Repayment corrected, Debt written off, Write-off reversed, Owed before Shop Book, Debt brought forward corrected |
-| sale flag (who sees it) | `belowZeroOnArrival` (everyone who sees the sale), `clockSkew` (same), `overCreditLimit` (owner, manager), `afterDayClose` (owner, manager; always `false` until BE11), `belowCost` (**owner only**), `olderPrice` (owner, manager), `roundedLine` (owner, manager), `methodDisabled` (owner, manager) | "Stock was below zero when this arrived", "The phone's clock looked wrong", "Over credit limit", "Arrived after the day was closed", "Sold below cost", "Older price used", "A half-yard price was rounded", "Paid with a method that was switched off" |
+| expense category warning | `EXPENSE_CATEGORY_DUPLICATE` | "You already have a category with this name" |
+| expense flag (who sees it) | `methodDisabled` (owner, manager), `afterDayClose` (owner, manager), `clockSkew` (everyone who sees it) | "Paid with a method that was switched off", "Arrived after the day was closed", "The phone's clock looked wrong" |
+| reminder `channel` | `whatsapp`, `sms` | WhatsApp, SMS |
+| close difference `reason` | `wrong_change`, `expense_not_recorded`, `counted_wrong`, `unknown`, `other` (with a note) | Gave wrong change, Expense not recorded, Counted wrong, Don't know, Other |
+| day-close flag (who sees it) | `closedTwice` (owner, manager), `clockSkew` (owner, manager) | "Closed twice: check which count is right", "The phone's clock looked wrong" |
+| things to check `type` (`GET /api/reports/day`) | `sale`, `correction`, `repayment`, `expense`, `stockMovement` (a removal), `stockCount` (flag `countCheck`), `dayClose` | Sale, Return or exchange, Repayment, Expense, Stock removed, Count to check, Day close |
+| history entry `type` | `sale`, `repayment`, `repayment_reversal`, `write_off`, `write_off_reversal`, `opening_debt`, `opening_debt_reversal`, `return`, `exchange` (BE10) | Sale, Repayment, Repayment corrected, Debt written off, Write-off reversed, Owed before Shop Book, Debt brought forward corrected, Return, Exchange |
+| correction `type` | `return`, `exchange` | Return, Exchange |
+| correction item `direction` | `in`, `out` | Coming back, Going out |
+| correction `reason` | `wrong_size`, `wrong_item`, `faulty`, `changed_mind`, `seller_mistake`, `other` | Wrong size, Wrong item, Faulty, Customer changed mind, Seller's mistake, Other |
+| correction item `condition` | `restock`, `damaged` | Back in stock, Damaged |
+| correction flag (who sees it) | `overReturn` (owner, manager), `refundCheck` (owner, manager), `afterReturnPeriod` (owner, manager), `methodDisabled` (owner, manager), `afterDayClose` (owner, manager), `clockSkew` (everyone who sees it); exchanges also `belowZeroOnArrival` (everyone), `belowCost` (**owner only**), `olderPrice` (owner, manager), `roundedLine` (owner, manager) | "Returned more than was sold", "Refund to check", "After return period", "Paid with a method that was switched off", "Arrived after the day was closed", "The phone's clock looked wrong", "Stock was below zero when this arrived", "Sold below cost", "Older price used", "A half-yard price was rounded" |
+| sale flag (who sees it) | `belowZeroOnArrival` (everyone who sees the sale), `clockSkew` (same), `overCreditLimit` (owner, manager), `afterDayClose` (owner, manager), `belowCost` (**owner only**), `olderPrice` (owner, manager), `roundedLine` (owner, manager), `methodDisabled` (owner, manager) | "Stock was below zero when this arrived", "The phone's clock looked wrong", "Over credit limit", "Arrived after the day was closed", "Sold below cost", "Older price used", "A half-yard price was rounded", "Paid with a method that was switched off" |

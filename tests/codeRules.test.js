@@ -44,7 +44,8 @@ describe('deleting rows', () => {
   const ALLOWED = new Set([path.join('services', 'housekeeping.js'), path.join('services', 'deleteBusinessData.js'), path.join('services', 'debtLots.js')]);
 
   test('only deleteBusinessData, the housekeeping file and the debt-lot service may delete anything', () => {
-    const pattern = /\.destroy\(|\bDELETE\s+FROM\b|\bTRUNCATE\b|bulkDelete|\.drop\(/i;
+    // (`res.destroy(` cuts an HTTP response, e.g. a failed download: not a delete.)
+    const pattern = /(?<!\bres)\.destroy\(|\bDELETE\s+FROM\b|\bTRUNCATE\b|bulkDelete|\.drop\(/i;
     const offenders = filesIn(SRC)
       .filter(([file, text]) => !ALLOWED.has(file) && pattern.test(text))
       .map(([file]) => file);
@@ -75,6 +76,17 @@ describe('deleting rows', () => {
     const allowed = new Set([path.join('services', 'housekeeping.js'), path.join('services', 'deleteBusinessData.js'), path.join('lib', 'photoStorage.js')]);
     const offenders = filesIn(SRC).filter(([file, text]) => !allowed.has(file) && /\.remove\(/.test(text)).map(([file]) => file);
     expect(offenders).toEqual([]);
+  });
+
+  test("a business's whole photo folder is removed only by deleteBusinessData (BE15)", () => {
+    const allowed = new Set([path.join('services', 'deleteBusinessData.js'), path.join('lib', 'photoStorage.js')]);
+    const offenders = filesIn(SRC).filter(([file, text]) => !allowed.has(file) && /\.removeBusiness\(/.test(text)).map(([file]) => file);
+    expect(offenders).toEqual([]);
+    // deleteBusinessData removes the files BEFORE any row.
+    const text = fs.readFileSync(path.join(SRC, 'services', 'deleteBusinessData.js'), 'utf8');
+    const body = text.slice(text.indexOf('async function deleteBusinessData('));
+    expect(body.indexOf('storage.removeBusiness(')).toBeGreaterThan(-1);
+    expect(body.indexOf('storage.removeBusiness(')).toBeLessThan(body.indexOf('runTransaction('));
   });
 
   test('the debt-lot service may delete only the three worked-out tables, never a permanent one', () => {

@@ -42,6 +42,10 @@ function createAuthLimiters({ now, unlimited = false } = {}) {
     syncByUser: make('sync-user', 15 * MINUTE, 120),
     // Product photo uploads (BE6.5): 60 per hour per person.
     photoUploadByUser: make('photo-upload-user', HOUR, 60),
+    // Downloading records as CSV (BE15): 30 files per hour per owner.
+    exportByUser: make('export-user', HOUR, 30),
+    // Resetting the practice shop (BE16): 10 per hour per owner.
+    practiceResetByUser: make('practice-reset-user', HOUR, 10),
   };
 }
 

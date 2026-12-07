@@ -1,0 +1,164 @@
+{
+  "about": "Shared fixtures for the day rule (server src/services/dayRule.js and the phone app). docs/api.md shows this exact JSON; a test keeps them identical. Every expected figure was worked out by hand.",
+  "cases": [
+    {
+      "name": "a simple day: cash and MoMo sales, a part-credit sale, a repayment, an expense, change in the drawer; records of other days ignored",
+      "input": {
+        "date": "2026-12-01", "timeZone": "Africa/Accra", "paymentMethods": ["cash", "mobile_money"], "startingCashMinor": 5000,
+        "sales": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-01T09:00:00.000Z", "subtotalMinor": 12000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 12000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 12000, "unitCostMinor": 8000 }] },
+          { "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-01T10:00:00.000Z", "subtotalMinor": 25000, "creditMinor": 5000,
+            "payments": [{ "method": "mobile_money", "amountMinor": 20000 }],
+            "items": [
+              { "quantityUnits": 2, "unitScale": 1, "lineTotalMinor": 22000, "unitCostMinor": 7000 },
+              { "quantityUnits": 5, "unitScale": 2, "lineTotalMinor": 3000, "unitCostMinor": 900 }
+            ] },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-11-30T20:00:00.000Z", "subtotalMinor": 9999, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 9999 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 9999, "unitCostMinor": null }] }
+        ],
+        "corrections": [],
+        "repayments": [
+          { "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-01T11:00:00.000Z", "amountMinor": 3000, "method": "cash", "correctsRepaymentId": null }
+        ],
+        "expenses": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-01", "amountMinor": 2000, "method": "cash", "correctsExpenseId": null },
+          { "recordedBy": "22222222-2222-4222-8222-222222222222", "businessDate": "2026-11-30", "amountMinor": 500, "method": "cash", "correctsExpenseId": null }
+        ],
+        "openingDebts": [], "debtWriteOffs": []
+      },
+      "expect": {
+        "date": "2026-12-01", "salesCount": 2, "salesMinor": 37000, "creditGivenMinor": 5000, "collectedMinor": 3000, "refundsMinor": 0,
+        "expensesMinor": 2000, "broughtForwardMinor": 0, "writtenOffMinor": 0,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 5000, "salesMinor": 12000, "collectedMinor": 3000, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 2000, "expectedMinor": 18000 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 20000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 20000 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 1, "salesMinor": 12000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 0, "expensesMinor": 2000,
+            "methods": [{ "method": "cash", "inMinor": 12000, "outMinor": 2000 }] },
+          { "userId": "22222222-2222-4222-8222-222222222222", "salesCount": 1, "salesMinor": 25000, "creditGivenMinor": 5000, "collectedMinor": 3000, "refundsMinor": 0, "expensesMinor": 0,
+            "methods": [{ "method": "cash", "inMinor": 3000, "outMinor": 0 }, { "method": "mobile_money", "inMinor": 20000, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 12750, "correctionsMinor": 0, "expensesMinor": 2000, "profitMinor": 10750, "incomplete": false }
+      }
+    },
+    {
+      "name": "reversals count on their own day; debts brought forward and write-offs are their own lines, not sales or profit",
+      "input": {
+        "date": "2026-12-02", "timeZone": "Africa/Accra", "paymentMethods": ["cash", "mobile_money"], "startingCashMinor": null,
+        "sales": [], "corrections": [],
+        "repayments": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-01T10:00:00.000Z", "amountMinor": 5000, "method": "mobile_money", "correctsRepaymentId": null },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-02T09:00:00.000Z", "amountMinor": 5000, "method": "mobile_money", "correctsRepaymentId": "r0000000-0000-4000-8000-000000000001" },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-02T09:30:00.000Z", "amountMinor": 500, "method": "mobile_money", "correctsRepaymentId": null }
+        ],
+        "expenses": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-01", "amountMinor": 2000, "method": "cash", "correctsExpenseId": null },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-02", "amountMinor": 2000, "method": "cash", "correctsExpenseId": "e0000000-0000-4000-8000-000000000001" },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "businessDate": "2026-12-02", "amountMinor": 200, "method": "cash", "correctsExpenseId": null }
+        ],
+        "openingDebts": [
+          { "recordedAt": "2026-12-02T08:00:00.000Z", "amountMinor": 30000, "correctsOpeningDebtId": null },
+          { "recordedAt": "2026-12-02T08:30:00.000Z", "amountMinor": 10000, "correctsOpeningDebtId": "o0000000-0000-4000-8000-000000000001" }
+        ],
+        "debtWriteOffs": [
+          { "recordedAt": "2026-12-02T12:00:00.000Z", "amountMinor": 4000, "correctsDebtWriteOffId": null }
+        ]
+      },
+      "expect": {
+        "date": "2026-12-02", "salesCount": 0, "salesMinor": 0, "creditGivenMinor": 0, "collectedMinor": -4500, "refundsMinor": 0,
+        "expensesMinor": -1800, "broughtForwardMinor": 20000, "writtenOffMinor": 4000,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 0, "salesMinor": 0, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": -1800, "expectedMinor": 1800 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 0, "collectedMinor": -4500, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": -4500 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 0, "salesMinor": 0, "creditGivenMinor": 0, "collectedMinor": -4500, "refundsMinor": 0, "expensesMinor": -1800,
+            "methods": [{ "method": "cash", "inMinor": 0, "outMinor": -1800 }, { "method": "mobile_money", "inMinor": -4500, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 0, "correctionsMinor": 0, "expensesMinor": -1800, "profitMinor": 1800, "incomplete": false }
+      }
+    },
+    {
+      "name": "returns and exchanges: a refund, a damaged return with no refund, a dearer exchange paid partly by MoMo and partly on credit",
+      "input": {
+        "date": "2026-12-03", "timeZone": "Africa/Accra", "paymentMethods": ["cash", "mobile_money"], "startingCashMinor": 0,
+        "sales": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-03T08:00:00.000Z", "subtotalMinor": 30000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 30000 }],
+            "items": [
+              { "quantityUnits": 2, "unitScale": 1, "lineTotalMinor": 20000, "unitCostMinor": 6000 },
+              { "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 10000, "unitCostMinor": 7000 }
+            ] }
+        ],
+        "corrections": [
+          { "type": "return", "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-03T09:00:00.000Z",
+            "valueInMinor": 10000, "valueOutMinor": 0, "refundMinor": 10000, "refundMethod": "cash", "noRefundMinor": 0,
+            "extraPaidMinor": 0, "extraPaidMethod": null, "extraCreditMinor": 0,
+            "items": [{ "direction": "in", "condition": "restock", "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 6000 }] },
+          { "type": "return", "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-03T10:00:00.000Z",
+            "valueInMinor": 10000, "valueOutMinor": 0, "refundMinor": 0, "refundMethod": null, "noRefundMinor": 10000,
+            "extraPaidMinor": 0, "extraPaidMethod": null, "extraCreditMinor": 0,
+            "items": [{ "direction": "in", "condition": "damaged", "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 7000 }] },
+          { "type": "exchange", "recordedBy": "22222222-2222-4222-8222-222222222222", "recordedAt": "2026-12-03T11:00:00.000Z",
+            "valueInMinor": 10000, "valueOutMinor": 15000, "refundMinor": 0, "refundMethod": null, "noRefundMinor": 0,
+            "extraPaidMinor": 3000, "extraPaidMethod": "mobile_money", "extraCreditMinor": 2000,
+            "items": [
+              { "direction": "in", "condition": "restock", "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 6000 },
+              { "direction": "out", "condition": null, "quantityUnits": 1, "unitScale": 1, "unitCostMinor": 9000 }
+            ] }
+        ],
+        "repayments": [], "expenses": [], "openingDebts": [], "debtWriteOffs": []
+      },
+      "expect": {
+        "date": "2026-12-03", "salesCount": 1, "salesMinor": 30000, "creditGivenMinor": 2000, "collectedMinor": 0, "refundsMinor": 10000,
+        "expensesMinor": 0, "broughtForwardMinor": 0, "writtenOffMinor": 0,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 0, "salesMinor": 30000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 10000, "expensesMinor": 0, "expectedMinor": 20000 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 0, "collectedMinor": 0, "extraPaidMinor": 3000, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 3000 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 1, "salesMinor": 30000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 10000, "expensesMinor": 0,
+            "methods": [{ "method": "cash", "inMinor": 30000, "outMinor": 10000 }] },
+          { "userId": "22222222-2222-4222-8222-222222222222", "salesCount": 0, "salesMinor": 0, "creditGivenMinor": 2000, "collectedMinor": 0, "refundsMinor": 0, "expensesMinor": 0,
+            "methods": [{ "method": "mobile_money", "inMinor": 3000, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 11000, "correctionsMinor": -2000, "expensesMinor": 0, "profitMinor": 9000, "incomplete": false }
+      }
+    },
+    {
+      "name": "the business's time zone (Lagos, UTC+1): 23:30 UTC is already the next day; a missing cost makes profit incomplete; a switched-off method gets its own line",
+      "input": {
+        "date": "2026-12-04", "timeZone": "Africa/Lagos", "paymentMethods": ["cash"], "startingCashMinor": 1000,
+        "sales": [
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-03T23:30:00.000Z", "subtotalMinor": 5000, "creditMinor": 0,
+            "payments": [{ "method": "mobile_money", "amountMinor": 5000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 5000, "unitCostMinor": null }] },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-04T23:30:00.000Z", "subtotalMinor": 7000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 7000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 1, "lineTotalMinor": 7000, "unitCostMinor": 1000 }] },
+          { "recordedBy": "11111111-1111-4111-8111-111111111111", "recordedAt": "2026-12-04T10:00:00.000Z", "subtotalMinor": 4000, "creditMinor": 0,
+            "payments": [{ "method": "cash", "amountMinor": 4000 }],
+            "items": [{ "quantityUnits": 1, "unitScale": 2, "lineTotalMinor": 4000, "unitCostMinor": 5001 }] }
+        ],
+        "corrections": [], "repayments": [], "expenses": [], "openingDebts": [], "debtWriteOffs": []
+      },
+      "expect": {
+        "date": "2026-12-04", "salesCount": 2, "salesMinor": 9000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 0,
+        "expensesMinor": 0, "broughtForwardMinor": 0, "writtenOffMinor": 0,
+        "methods": [
+          { "method": "cash", "startingCashMinor": 1000, "salesMinor": 4000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 5000 },
+          { "method": "mobile_money", "startingCashMinor": 0, "salesMinor": 5000, "collectedMinor": 0, "extraPaidMinor": 0, "refundsMinor": 0, "expensesMinor": 0, "expectedMinor": 5000 }
+        ],
+        "byPerson": [
+          { "userId": "11111111-1111-4111-8111-111111111111", "salesCount": 2, "salesMinor": 9000, "creditGivenMinor": 0, "collectedMinor": 0, "refundsMinor": 0, "expensesMinor": 0,
+            "methods": [{ "method": "cash", "inMinor": 4000, "outMinor": 0 }, { "method": "mobile_money", "inMinor": 5000, "outMinor": 0 }] }
+        ],
+        "profit": { "salesProfitMinor": 1499, "correctionsMinor": 0, "expensesMinor": 0, "profitMinor": 1499, "incomplete": true }
+      }
+    }
+  ]
+}

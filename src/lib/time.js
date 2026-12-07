@@ -40,4 +40,11 @@ function startOfDay(date, timeZone) {
   return new Date(start);
 }
 
-module.exports = { dateIn, startOfDay };
+// The time of day HH:MM (24-hour) in `timeZone` at the instant `ms` (BE15, CSV files).
+const timeFormats = new Map();
+function timeIn(timeZone, ms) {
+  const format = cached(timeFormats, timeZone, () => new Intl.DateTimeFormat('en-GB', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }));
+  return format.format(new Date(ms));
+}
+
+module.exports = { dateIn, startOfDay, timeIn };

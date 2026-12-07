@@ -603,7 +603,7 @@ From Part 1, Epic 2. ## Step 1: Acceptance criteria
 ### Removing stock
 
 - **AC6: Remove with a reason.** Given I'm the owner or manager, when I remove stock, then I must choose a reason: **Damaged**, **Lost or stolen**, **Returned to supplier**, **Used or given away**, or **Other** (which needs a written note).
-- **AC7: Can't remove what isn't there.** Given a size shows 3 in stock on my phone, when I try to remove 5, then I see "Only 3 in stock" and can't save.
+- **AC7: Taking out more than the phone shows.** Given a size shows 3 in stock on my phone, when I try to take out 5, then I see "This phone shows only 3 in stock. Take out 5 anyway?" and it's saved only if I confirm. It's never blocked: another phone may have added stock while offline, and a real removal (such as damaged goods) must always be recordable. If the stock goes below zero, the removal is flagged "Stock was below zero when this arrived" for the owner and manager. (Changed 17 Nov 2026.)
 - **AC8: Confirm first.** Given I'm removing stock, then I see a summary ("Remove 2 × Black sandal, size 42: Damaged") and confirm before it's saved; once saved, it can't be edited or deleted, only balanced by adding stock again.
 - **AC9: The owner sees removals.** Given anyone removes stock, then the removal appears in that day's summary with the person, product, size, quantity, and reason, for the owner and manager.
 
@@ -712,7 +712,7 @@ As a shop owner, I want a count to record what was really on the shelf, so that 
 |---|---|---|---|---|
 | 2-1 | Where does a delivery's cost go? | **On the product.** A restock records quantities only; the owner updates the product's cost price when the supplier's price changes. Each sale keeps the cost at the time it was sold, for profit. | The manager receives deliveries but can't see costs; the owner already knows what she paid for every item. | A cost on every delivery (the manager can't enter it; the owner would have to fill in every delivery). |
 | 2-2 | When is a size "low"? | **Per size, at a business-wide level (default 3),** with an optional different level per product, or warnings off. | Customers ask for a size, not a total; fabrics in yards need a higher level than shoes. | One level for everything; per product total only. |
-| 2-3 | Can a removal take stock below zero? | **No.** The phone blocks removing more than it shows. (Sales still can, because the goods have already gone.) | A removal is a choice, so it should match the shelf. If another phone's sale arrives later, the server saves the removal and flags below zero, like a sale. | Allow it with a warning. |
+| 2-3 | Can a removal take stock below zero? | **Yes, after a warning.** When a removal is more than the phone shows, the phone warns ("This phone shows only 3 in stock. Take out 5 anyway?") and saves only when the person confirms; it never blocks. The server always accepts it and flags below zero, like a sale. *(Changed by the product owner, 17 Nov 2026.)* | The phone's number can be out of date (another phone may have added stock offline), and a real removal such as damaged goods must always be recordable: refusing it would make the books less true. The warning still catches typing mistakes. | Block removing more than the phone shows (the earlier decision). |
 | 2-4 | Removal reasons? | **A fixed list plus Other with a note:** Damaged, Lost or stolen, Returned to supplier, Used or given away, Other. | Quick to choose, easy to total by reason, translatable. | Free text only. |
 | 2-5 | How does a count work? | **Type the number counted; the app records the difference.** A matching count is saved as "Checked, correct". (Clarified 1 Nov 2026: the count is saved as **what was on the shelf**, and becomes the new starting point for that size; the difference is worked out from it, so a sale made on another phone just before the count but synced later can't make stock wrong.) | No sums at closing time; checks are recorded even when nothing is wrong. | Type the difference. |
 | 2-6 | Can stock records be edited? | **No.** Like sales, a wrong entry is balanced by a new one (add or remove with a reason). | Same rule as every permanent record. | Edit within a few minutes. |
@@ -784,7 +784,7 @@ From Part 1, Epic 3. Planned in two parts: **3A Selling** (stories 13–18) and 
 ### 3B Corrections: returns and exchanges
 
 - **AC26: Start from the sale.** Given I open a sale's details, then I can choose **Return items** or **Exchange items**; I can also find a sale by its receipt number.
-- **AC27: What can be returned.** Given a sale, then I can return up to the quantity sold minus anything already returned or exchanged, item by item.
+- **AC27: What can be returned.** Given a sale, then I can return up to the quantity sold minus anything already returned or exchanged that my phone knows about, item by item. Goods the customer got **in an exchange** can be returned too, by the same rules: up to what went out, valued at the price it went out at, and with the return period counted from the day of the exchange. *(Added 25 Nov 2026.)*
 - **AC28: Back on the shelf?** Given an item comes back, then I choose **Back in stock** or **Damaged** (a damaged item is recorded as returned and then removed, so stock stays right and the loss shows).
 - **AC29: Reason.** Given any correction, then a reason is required: **Wrong size**, **Wrong item**, **Faulty**, **Customer changed mind**, **Seller's mistake**, or **Other** with a note.
 - **AC30: Refund for a return.** Given I'm returning items, then their value starts at the price they were sold at, can be lower (with a note), never higher, and is settled in this order (Decision 3-10, changed 1 Nov 2026): **first off what is still owed on that same sale** (automatic, not a choice), **then** back as **Cash** or **MoMo**, up to what the customer actually paid for that sale (less any earlier refunds), **or kept as credit** for her next purchase, **or No refund** (with a note). The screen shows the split before confirming: "GH₵ 40.00 off what Ama owes for this sale, GH₵ 60.00 back in cash."
@@ -792,7 +792,7 @@ From Part 1, Epic 3. Planned in two parts: **3A Selling** (stories 13–18) and 
 - **AC32: Confirm and save.** Given a correction is ready, then I see a confirmation screen; once confirmed it's saved offline with its own receipt number, can't be changed, and can be sent as a receipt.
 - **AC33: Stock and money.** Given a correction is saved, then items back in stock go up, items going out go down, refunds paid in cash or MoMo reduce that day's expected cash or MoMo, and debt refunds reduce the customer's balance.
 - **AC34: The original stays.** Given a sale has corrections, then the sale itself is unchanged and shows "Partly returned", "Returned" or "Exchanged" with each correction beneath it.
-- **AC35: Two phones, same return.** Given two phones return the same item offline, then the first to reach the server is saved and the second goes to that phone's **Needs attention** with "These items were already returned."
+- **AC35: Two phones, same return.** Given two phones return the same item offline, then **both returns are saved**, because each phone may really have handed back money, and refusing one would lose a real refund's record. The one that reaches the server second is flagged **"Returned more than was sold"** for the owner and manager to sort out. Stock follows both records until a count shows what's really on the shelf. The phone still stops a return of more than it can see was sold. *(Changed by the product owner, 19 Nov 2026.)*
 - **AC36: Return period.** Given a sale is more than **7 days** old (the business's return period, which the owner can change), then I can still correct it, but I see "This sale is 12 days old" and must confirm, and the correction is flagged **"After return period"** for the owner (Decision 3-2).
 - **AC37: Who can correct which sale.** Given I'm a **sales associate**, then I can return or exchange only **my own** sales (the only ones on my phone); for anyone else's sale I see "Ask the manager". Given I'm the **owner or manager**, then I can correct any sale. The server refuses an associate's correction of someone else's sale (Decision 3-4).
 
@@ -871,9 +871,9 @@ As a seller, I want to swap an item for another size or product and record any d
 
 **Points:** 3 | **Priority:** Must have | **Dependencies:** 3.8, 3.9 | **Covers:** AC35–AC37
 
-As a shop owner, I want returns checked against what was really sold, even when two phones are offline, so that nothing is refunded twice.
+As a shop owner, I want returns checked against what was really sold, even when two phones are offline, so that a double return is never lost and always flagged.
 
-**Technical notes:** the server locks the original sale's rows in the correction's transaction (server plan, Returns and exchanges); added to the sync torture test.
+**Technical notes:** the server locks the original sale's lines in the correction's transaction, saves a return of more than was sold, and flags it `overReturn` (server plan, Returns and exchanges); added to the sync torture test and the concurrency tests.
 
 ### Story 3.11: The 15-second sale on a low-cost phone (gap story)
 
@@ -911,6 +911,8 @@ As a shop owner, I want every return settled in the same, exact way, so that nob
 | 3-8 | A price change that hasn't reached the phone? | **The sale keeps the phone's price** and is marked "Older price used" for the owner. | The customer paid what the seller was shown; refusing a real sale would lose it. | Reject and ask the seller to redo it. |
 | 3-9 | A returned item that's damaged? | **Recorded as returned, then removed as damaged,** in the same correction. | Stock stays right and the loss shows in the day's removals. | Back into stock regardless. |
 | 3-10 | How is a return's value settled? (added 1 Nov 2026) | **Debt on that same sale first, then money back only up to what was paid for that sale (less earlier refunds), then credit or no refund; the parts add up exactly.** The phone enforces it; if another phone's records change the figures, the server still saves the correction (the money was handed over) and flags "Refund to check" for the owner. An exchange that costs more is paid in cash, MoMo or on credit; one that costs less is settled like a return. | Nobody gets cash back for goods still owed on credit, and the same money can never be refunded twice. Matches what a careful trader would do by hand. | The seller chooses freely (allows double refunds); always off the oldest debt (reduces the wrong debt). |
+| 3-11 | Two phones return the same item offline: what happens to the second? (added 19 Nov 2026) | **Both are saved; the second is flagged "Returned more than was sold"** for the owner and manager. The phone still stops what it can see. | Each phone may really have handed back cash; rejecting one would lose the record of real money. Stock follows the records until a count corrects it. | Reject the second (the earlier plan: loses a real refund's record). |
+| 3-12 | Can goods received in an exchange be returned later? (added 25 Nov 2026) | **Yes, like any sold item:** capped by what went out, valued at the price it went out at, the return period from the exchange date; money back is limited to what was actually paid toward it (the original sale's payment plus what was paid in the exchange), and any credit owed for it is taken off first. | A customer who swapped shoes for a bag must be able to bring the bag back; the books must follow the goods. | Only the original sale's lines can be returned (the bag couldn't be recorded). |
 
 ## Step 4: Developer review
 
@@ -960,8 +962,8 @@ From Part 1, Epic 4. Already decided: credit sales need a customer, and the cred
 ### Repayments
 
 - **AC11: Record a repayment.** Given a customer owes, when I enter an amount and choose Cash or MoMo (with an optional note, such as a MoMo reference), then I see a confirmation ("Ama pays GH₵ 50.00 by MoMo. She will owe GH₵ 70.00."), and once confirmed it's saved offline with a receipt number, my name and the time.
-- **AC12: Part or full.** Given a customer owes GH₵ 120.00, then I can record any amount from GH₵ 0.01 up to GH₵ 120.00; **Pays everything** fills in the full balance.
-- **AC13: Not more than owed.** Given my phone shows she owes GH₵ 120.00, when I enter more, then I see "Ama only owes GH₵ 120.00" and can't save.
+- **AC12: Part or full.** Given a customer owes GH₵ 120.00, then I can record any amount from GH₵ 0.01; **Pays everything** fills in the full balance.
+- **AC13: More than the phone shows owed.** Given my phone shows she owes GH₵ 120.00, when I enter more, then I see "This phone shows Ama owes GH₵ 120.00. Record GH₵ 150.00 anyway? The extra GH₵ 30.00 becomes credit." and it's saved only if I confirm. It's never blocked: another phone may have recorded a sale she hasn't synced yet, and money really received must always be recorded. The extra becomes credit for her next purchase and is flagged for the owner and manager. *(Changed 29 Nov 2026.)*
 - **AC14: Receipt.** Given a repayment is saved, then **Send receipt** opens WhatsApp or SMS with the amount, method, new balance, receipt number and date, in the customer's language.
 - **AC15: Repayments are permanent.** Given a repayment is saved, then nobody can edit or delete it.
 - **AC16: Correct a wrong repayment.** Given I'm the owner or manager, when a repayment was recorded wrongly (for example, 500 instead of 50), then I record a **correction** with a reason, which reverses it; the original stays visible with "Corrected" and the reason beneath it, and the balance is right again. The correct amount is then recorded as a new repayment.
@@ -1101,7 +1103,7 @@ As a shop owner, I want to cancel a wrongly recorded write-off (or repayment, or
 | 4-2 | A repayment recorded wrongly? | **The owner or manager records a correction** with a reason; the original stays visible. | Same rule as sales and expenses: nothing permanent is edited. | Owner only. |
 | 4-3 | Credit limit for new customers? | **A shop-wide default** set by the owner, copied to each new customer; the owner changes it per customer or removes it. | Safe by default; trusted customers get more. | No limit until the owner sets one. |
 | 4-4 | Who can edit customer details? | **Owner and manager.** Everyone can add customers. | Associates must add customers mid-sale, but names and numbers shouldn't change without a senior person. | Everyone, with history. |
-| 4-5 | Repayments from two phones that add up to more than was owed? | **Both are saved; the customer is "in credit"** and it's flagged. The phone stops overpaying with the balance it knows; the server never rejects real money. | Rejecting a repayment the shop really received would make the cash check wrong. | Reject the second (loses a record of real money). |
+| 4-5 | Repayments from two phones that add up to more than was owed? | **Both are saved; the customer is "in credit"** and it's flagged. The phone **warns and asks to confirm** when a repayment is more than the balance it knows, and never blocks it; the server never rejects real money. *(Changed by the product owner, 29 Nov 2026.)* | Rejecting a repayment the shop really received would make the cash check wrong. | Reject the second (loses a record of real money). |
 | 4-6 | Can associates see who owes? | **They see any customer's balance and limit, but not the Who owes list or the total.** | They need balances to sell and collect; the full list is for following up. | Full list for everyone. |
 | 4-7 | When does a debt's age start? | **From the oldest credit sale not yet paid off** (repayments pay the oldest first). | Matches how traders think ("she's owed since the 3rd") and drives weekly reminders (Epic 5). | From the last sale; from the first sale ever. |
 | 4-8 | Debts owed before the shop started using the app? | **A "debt brought forward" record** (owner or manager), with the amount, the date it started and a note; permanent, corrected like a repayment. Counted in balances, Who owes, age and reminders, **never** in a day's sales or profit. Added 1 Nov 2026. | Shops start with customers who already owe; entering fake credit sales would make past days' sales and stock wrong. | Fake credit sales; typing a starting balance on the customer (editable, no history). |
@@ -1125,6 +1127,66 @@ As a shop owner, I want to cancel a wrongly recorded write-off (or repayment, or
 
 ---
 
+# Epic 5: Keeping customers informed (reminders planned 18 Nov 2026)
+
+From Part 1, Epic 5. **Planned so far:** the weekly reminders (story 30) and the customer's language they use (story 31). Statements and repayment receipts (stories 28 and 29) get their criteria when the rest of the epic is planned.
+
+## Step 1: Acceptance criteria (reminders)
+
+- **AC1: Remind today.** Given I'm the owner or a manager, when I open **Remind today**, then I see every customer who still owes, whose oldest unpaid debt is **at least 7 days old**, and who **hasn't been sent a reminder in the last 7 days** (and isn't paused, AC8), oldest debt first, each with the amount owed and "Owed for 12 days". A customer who has paid in full, or is in credit, never appears. It **works offline**, from what the phone had at its last sync (SMS works without data, and every screen reads the phone's own records). *(Changed by the product owner, 18 Nov 2026: no "needs internet".)*
+- **AC2: Every week until paid.** Given a customer is on the list, when I send them a reminder, then they leave the list and come back 7 days later if they still owe, every week until they've paid. A day nobody opened the list isn't lost: they stay on it until someone sends one.
+- **AC3: Ready to send, in their language.** Given I tap a customer on the list, then WhatsApp (or SMS, if I choose) opens with a polite reminder ready in **the customer's language** (English or Twi; English if a text isn't translated yet): the shop's name, what they owe and since when. I tap Send myself; nothing is ever sent automatically.
+- **AC4: Reminder sent.** Given I tapped Send, then the customer shows "Reminder sent today" (later "Reminder sent 3 days ago") on the list and their page, on every owner's and manager's phone after syncing. It records that **Send was tapped**: the app can't know whether WhatsApp or SMS delivered it. Recording works offline and syncs later.
+- **AC5: Debts from the notebook count.** Given a customer's debt was brought forward from the notebook with the date it started, then their debt's age counts from that date (a debt started 40 days ago shows "Owed for 40 days" and appears straight away).
+- **AC6: No phone number.** Given a customer on the list has no phone number, then they show "No number" with a way to add one, and stay on the list until a reminder is sent.
+- **AC7: Sales associates.** Given I'm a sales associate, then I don't see Remind today or "Reminder sent" (Decision F-17). Sending a customer their balance is not a reminder and isn't recorded as one.
+- **AC8: Pause reminders.** Given I'm the owner or a manager and I've agreed a payment plan with a customer, when I choose **Pause reminders until** a date, then the customer doesn't appear in Remind today until that date, and their page shows "Reminders paused until 5 Dec". I can end the pause early. The pause never changes what they owe.
+
+---
+
+# Epic 6: Daily summary and closing the day (planned 30 Nov 2026)
+
+From Part 1, Epic 6 (stories 32–36), with the manager's **Close the day** (Decision 11). Expenses come from Epic 6b. A "day" is a business day in the business's time zone.
+
+## Step 1: Acceptance criteria
+
+- **AC1: Today's figures.** Given I'm the owner or a manager, then Today shows the day's sales (total and how many), money received by each payment method the business uses, credit given, debts collected by method, refunds by method, expenses by method, and debts brought forward on their own line (never counted as sales).
+- **AC2: Check the money.** Given I'm closing the shop, then I see the **expected** amount for each payment method the business uses: what came in by that method (sales, debts collected, extra paid in exchanges) minus what went out (refunds, expenses), plus, for cash, the **"Change I started with"** (AC7). Each method is shown separately, so the drawer and the MoMo balance are checked on their own.
+- **AC3: Profit (owner only).** Given I'm the owner, then Today shows the day's profit: the profit on the day's sales (selling price minus cost), **including credit sales not yet paid**, minus what returns and exchanges gave back (goods back in stock return their cost; damaged goods are a loss at their selling price), minus expenses. If any cost price is missing, it's marked **"Incomplete: cost price missing"**. Debts written off and stock losses (removals, counts that came up short) are shown on separate lines labelled **"Not taken off profit above"**. Managers and sales associates never see profit or cost.
+- **AC4: By person.** Given I'm the owner or a manager, then I see each person's sales, the money they took in by method, debts they collected and expenses for the day, so I know what happened while I was away.
+- **AC5: Price changes to review.** Given I'm the owner or a manager, then I see every sale of the day whose price was changed, with the set price, the agreed price, the note, and who made it.
+- **AC6: Things to check.** Given I'm the owner or a manager, then Today lists the day's records to check, each with what happened in plain words: refunds to check, returns of more than was sold, sales over a credit limit, at an older price or below cost (below cost: owner only), a switched-off payment method, a wrong phone clock, stock below zero, and counts to check.
+- **AC7: Close the day.** Given I'm the owner or a manager, when I close the day, then I enter what I counted for each payment method and, optionally, the **"Change I started with"** (cash only; filled in from the last close's amount, and I can change it), and I see the expected amount and the difference ("Cash: expected GH₵ 1,250.00, counted GH₵ 1,230.00, GH₵ 20.00 short"). A difference needs a reason, chosen quickly: **"Gave wrong change"**, **"Expense not recorded"**, **"Counted wrong"**, **"Don't know"**, or **"Other"** with a typed note. I may spot-check a few shelves with the count screen (Epic 2, AC12). The close is saved with my name and the time, works offline, and is never edited or deleted.
+- **AC8: Days I can close.** Given I'm closing, then I can close today or a day up to 7 days back, never a day in the future.
+- **AC9: Close again.** Given a close was wrong (for example, the drawer was miscounted), when the owner or a manager closes the same day again with a reason, then the new close is the one in effect, and the day shows it with the earlier close beneath it.
+- **AC10: Two closes at once.** Given two phones close the same day before syncing, then both are kept: the one the server receives second becomes the later close and is flagged **"Closed twice: check which count is right"**. No count is lost.
+- **AC11: Records after closing.** Given a sale, return, repayment or expense of a closed day arrives after the close (a phone that was offline), then it counts on its own day and is flagged, and the closed day shows **"N records arrived after closing"** with their totals per method, so the owner or manager can see whether they explain the difference. The close itself never changes.
+- **AC12: Past days.** Given I'm the owner or a manager, then I can open any past day and see its figures, its close and its earlier closes (needs internet for days the phone doesn't hold).
+- **AC13: Sales associates' Today.** Given I'm a sales associate, then Today shows **only my own** day: my sales, the money I took in by each payment method the business uses, my debts collected and my expenses. No one else's figures, no profit, no "Close the day".
+- **AC14: Offline.** Given my phone is offline, then Today and Close the day work from what the phone holds, with records not yet synced included and marked "Updating…". The figures include only what has reached this phone. Other phones' unsent records count once they sync (see AC11). The phone and the server work them out with the same day rule.
+- **AC15: Two languages.** Given my language is Twi, then Today, Close the day and their messages are in Twi; amounts are in the business's currency format.
+
+---
+
+# Epic 6b: Expenses (planned 30 Nov 2026)
+
+From Part 1, Epic 6b (stories 37–39). The daily summary itself (Epic 6) is planned separately.
+
+## Step 1: Acceptance criteria
+
+- **AC1: Add an expense.** Given I'm the owner, a manager or a sales associate, when I enter an amount, what it was for (a category, a short description, or both) and whether I paid in **cash** or **MoMo**, and confirm, then the expense is saved straight away, even offline, with my name and the time.
+- **AC2: Usual expenses.** Given I'm adding an expense, then I can pick from the business's categories (for example Market levy, Transport, Porters, Food) instead of typing. The first time, the app offers a ready-made list in my language, and a category is created when I first use it, unless the business already has one with that name (which is picked instead).
+- **AC3: Managing categories.** Given I'm the owner or a manager, then I can rename or hide a category; hidden ones are no longer offered, and past expenses keep showing their name. Sales associates can use categories (and so add one by using it) but can't rename or hide them.
+- **AC4: Valid amounts.** Given I enter an expense, then the amount is from GH₵ 0.01 to GH₵ 1,000,000.00 (in the business's currency), the description is at most 200 characters, and a category or a description is required.
+- **AC5: Expenses are permanent.** Given an expense is saved, then nobody can edit or delete it.
+- **AC6: Correct a wrong expense.** Given I'm the owner or a manager, when an expense was recorded wrongly, then I **reverse** it in full with a reason; the original stays visible with "Reversed" and the reason beneath it, and I record the right one as a new expense. An expense can be reversed only once, and a reversal can't be reversed. Sales associates can't reverse ("Ask the manager").
+- **AC7: Sales associates' expenses.** Given I'm a sales associate, then I see only the expenses I recorded myself, so the money I paid out of my cash shows in my day.
+- **AC8: In the day's money.** Given an expense is saved, then it lowers that business day's expected cash or MoMo (by how it was paid) and the owner's profit, on the day it counts for, in the daily summary (Epic 6).
+- **AC9: Spent on another day.** Given I paid an expense earlier and only record it now, then I can choose the day it was spent: today or up to 7 days back, never in the future. That day is the expense's business day (it counts in that day's money).
+- **AC10: Two languages.** Given my language is Twi, then expense screens, the starter categories and messages are in Twi; category names and descriptions stay as typed.
+
+---
+
 # Totals so far (Epics 0–4)
 
 | Epic | Stories | Points | Must have | Should have |
@@ -1144,7 +1206,6 @@ These epics from Part 1 go through the four steps next, in this order:
 
 | Order | Epic | User stories |
 |---|---|---|
-| 1 | Epic 6 and 6b: Daily summary, expenses, and closing the day | |
-| 2 | Epic 5: Keeping customers informed | Statements, receipts, weekly reminders, customer language |
+| 1 | Epic 5: Keeping customers informed | Statements and receipts still to plan (the reminders' criteria are above, 18 Nov 2026) |
 
 Until an epic is planned here, `docs/server-plan.md` and `docs/app-plan.md` describe it in enough detail to build; both are updated when the epic's decisions are made.

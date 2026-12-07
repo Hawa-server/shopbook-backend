@@ -441,7 +441,7 @@ The order is session → business (`requireAuth`) → **device** → role → ha
 2. **Not locked:** after 20 failed signatures in 15 minutes the phone is blocked for 15 minutes, and the owner sees it. Failures count **only** once the device is confirmed to be the person's own, so one member can't lock out another member's phone.
 3. **The time** (`X-Signed-At`) must be within 5 minutes of the server's clock. Phones with a wrong clock still work: every answer carries `X-Server-Time`, and the phone signs with its clock **corrected** by the difference.
 4. **The signature** covers the method, the exact path and query, the SHA-256 of the exact body bytes, the device, the business, the time and a nonce. Changing any of them after signing breaks it.
-5. **The nonce** (16 random bytes) is saved in `DeviceRequestNonce` in its own short transaction, **before** the request's work. A unique key means two copies of the same request can't both pass, even at the same instant (`NONCE_REUSED`). Expired nonces of that phone are deleted on the same request: the one allowed "housekeeping" delete.
+5. **The nonce** (16 random bytes) is saved in `DeviceRequestNonce` in its own short transaction, **before** the request's work. A unique key means two copies of the same request can't both pass, even at the same instant (`NONCE_REUSED`). Expired nonces of that phone are deleted on the same request: the one allowed "housekeeping" delete. They're deleted in a separate step, by their exact keys: doing both in one transaction made two requests from one phone at the same instant block each other (a deadlock the server had to retry), which a test now checks for.
 
 ### Revoking a phone
 
@@ -944,4 +944,148 @@ The product is called **Tabova**; "Shop Book" was its working name and stays in 
 
 **Trying it yourself.** `npm run check:photo-storage` writes, reads back and removes one test photo in whatever storage `.env` says (put your development R2 bucket's values there to check R2). In Postman, the BE6.5 folder uploads `tests/fixtures/photos/canvas.webp` (Body → binary) with signing headers from `npm run dev:sign -- headers … --body-file <the file>`.
 
-**Why migrations don't ask for the R2 values (17 Nov 2026).** The environment check runs both when the server starts and when migrations run, so at first the production migration script refused to run without the production R2 secret. But migrations only change tables; they never touch photos. Asking for a secret a tool doesn't use just spreads that secret around (here, onto a laptop), so the photo-storage check now lives in its own small function (`photoStorageProblems`) that the migration tools skip (`parseEnv(…, { skipPhotoStorage: true })`). Everything else is still checked for them, and the server still refuses to start in production without the R2 values; tests check all three.
+**Why migrations don't ask for the R2 values (17 Nov 2026).** The environment check runs both when the server starts and when migrations run, so at first the production migration script refused to run without the production R2 secret. But migrations only change tables; they never touch photos. Asking for a secret a tool doesn't use just spreads that secret around (here, onto a laptop), so the photo-storage check now lives in its own small function (`photoStorageProblems`) that the command-line tools which never touch photos skip: migrations and the read-only consistency checks (`getToolConfigOrExit`, which uses `parseEnv(…, { skipPhotoStorage: true })`). Everything else is still checked for them, and the server still refuses to start in production without the R2 values; tests check all three.
+
+## Team names in the pull, and taking stock out (17 Nov 2026)
+
+**`teamMember` rows.** Sales, stock changes and repayments carry the *ID* of the person who recorded them (`recordedBy`), and a phone needs a name to show. The owner already gets the full team list (`membership` rows, with phone numbers). Managers shouldn't get phone numbers or emails, so the pull now has a second, smaller view of the same `Membership` table: `teamMember`, with only `userId`, `name`, `role` and `active`, for the owner and managers. Associates get none (they see only their own records anyway). Two privacy rules are built in: the row never has a phone or email field at all, and people who were only *invited* are left out (`invitedName` is set until they accept), because their account's own name must not be shown before they agree to join. Because both views come from the same table row, they share one `serverSeq`; a phone tells rows apart by type and ID, not by number alone.
+
+**Taking stock out never blocks (owner's decision).** Before, the phone refused to remove more than it showed. Now it warns ("This phone shows only 3 in stock. Take out 5 anyway?") and saves when the person confirms. The reason: the phone's number can be out of date (another phone may have added stock offline), and a real event such as damaged goods must always be recordable. Refusing it would make the books *less* true. The server already accepted such removals and flags `belowZeroOnArrival`, so nothing changed on the server.
+
+## BE13: Reminders (Epic 5)
+
+**What it does.** The owner and managers get a **"Remind today"** list: customers who still owe, whose oldest unpaid debt is at least a week old, who haven't been sent a reminder in the last week, and whose reminders aren't paused. Tapping a customer opens WhatsApp or SMS with a polite message in the customer's language; the person taps Send. The server never sends messages.
+
+**The rule, and why it remembers reminders.** The first idea was "due when the debt is exactly 7, 14, 21… days old". That loses a week whenever nobody opens the list that day, and a debt brought forward from 40 days ago would never appear (40 isn't a multiple of 7). So the server **remembers each reminder** (`reminder.record`, a small insert-only record, `CustomerReminder`) and the rule is: owes, debt 7+ days old, no reminder in the last 7 days, not paused. A missed day isn't lost: the customer simply stays due. A reminder records only that **Send was tapped**: the app can't see whether WhatsApp or SMS delivered it, and the docs say so plainly.
+
+**Days are dates, not 24-hour periods.** "7 days" is counted in the business's own time zone, from date to date (how many midnights lie between). A debt from 23:50 on the 11th is 7 days old at 00:10 on the 18th. Counting hours instead would make the list change in the middle of a shop day, and differently on phones in other zones.
+
+**One rule in two places, again.** The list must work **offline** (SMS needs no data, and every screen in the app reads the phone's own records). So the phone builds it from rows it already pulled: the customer's balance and `oldestUnpaidAt`, the new `remindersPausedUntil`, the `reminder` rows, and the business's time zone. The server has the same rule (`src/services/reminderRule.js`) for `GET /api/reports/reminders`, which is a **check**: a test proves it gives exactly what the rule gives from a manager's pulled rows. Like the stock rule, the rule's test cases live in one JSON file (`tests/fixtures/reminder-rule.json`) that `api.md` shows word for word (a test checks), and the app must pass the same cases. One of them is a time-zone trap: in Lagos (UTC+1) a debt from 23:30 UTC on the 10th is from the 11th locally, so on the evening of the 17th it's only 6 days old.
+
+**Pausing (AC8).** For an agreed payment plan, the owner or a manager sets `remindersPausedUntil` on the customer (`customer.upsert`). The customer isn't due before that date and is due again on it; `null` ends the pause early. It never changes the balance. Associates can't set it and don't even receive the field (they have no reminders list).
+
+## BE10 Part A: Returns (Epic 3B)
+
+**What it does.** A customer brings items back from a sale. The seller opens the sale, picks the lines and how many, says whether each is back on the shelf or damaged, gives a reason, and settles the value. It's saved as a **correction**: a new permanent record with its own receipt number. The original sale is never touched; the app shows it as "Partly returned" or "Returned" with its corrections beneath it.
+
+**Settling the value, in a fixed order (Decision 3-10).** The value is what the customer paid per unit (or less, with a note). It comes **off what she still owes on that same sale first**: you can't hand cash back for goods she hasn't paid for. Then **money back**, but only up to what was actually paid for that sale, minus anything already refunded. Then **kept as credit** for next time, or **no refund** (with a note). The four parts must add up exactly, and the database checks that too. The phone records the split it used; the server works out the debt part itself as "what's left" and refuses figures that don't add up.
+
+**Why the server saves "wrong" returns instead of refusing them.** A return happens at the stall: money or goods have already changed hands before any phone syncs. If the server refused a return because its own figures differ (another phone's record arrived first), the cash that really left the drawer would disappear from the books. So, as with overpaid repayments, it **saves and flags**: `refundCheck` when more money went back than the rules allow, `overReturn` when more of a line came back than was sold (two phones offline both took the same item back; the owner's decision, 19 Nov 2026), `afterReturnPeriod` when the sale was older than the shop's return period. Only truly impossible requests are refused: a value higher than the price paid, a debt part on a sale that never had debt, or figures that don't add up. After an over-return, stock is higher than the shelf until someone counts: the count fixes it (the stock rule).
+
+**Locks, again in the same order.** The phone names the customer, so the server locks the customer **first**, then the sale, then its lines, before reading anything about them (the lesson from BE9: in MySQL, a transaction's first ordinary read fixes what it sees). Two returns of the same line wait for each other on the sale lines' lock, so the second always sees the first, and that's how exactly one of them gets the `overReturn` flag.
+
+**Who may return what.** A sales associate's phone only holds their own sales, so they can correct only their own (Decision 3-4); the owner and manager can correct any sale. An associate's pull includes corrections they recorded **and** corrections that someone else made to their sales, so their sale shows "Partly returned" too.
+
+**How a mistaken return is fixed (there is no "undo").** A correction is permanent, like a sale, and there's no reversal of a correction (owner's decision, 19 Nov 2026). If a return was recorded by mistake, record what really happened next as new records: if the goods are going back to the customer, record a **new sale** of them (at the right price, with a note like "Return K7M-0051 was a mistake"); if too little was returned, record a **further return** of what's left. Both the mistake and its fix stay in the history, which is the point: the books show what happened, in order.
+
+**A known gap.** If a return takes money "off the debt" of a sale whose debt is already paid (for example after an over-return), the debt rule turns it into credit for the customer. The owner sees the flag, but the app has no record yet for "credit given back" or "credit cancelled" (the same gap as an overpaid repayment in BE9). It's noted in the server plan for a later task.
+
+## BE10 Part B: Exchanges
+
+**What it does.** An exchange is a return and a small sale in one record: items come back from the original sale (exactly as in a return), and other items go out. Swapping a size-40 shoe for a size 41 at the same price moves both stock lines (`exchange_in` for the 40, `exchange_out` for the 41) and settles nothing.
+
+**Items going out are priced like a sale.** The phone names the product version it showed and the price for the **original sale's** retail or wholesale choice; the server looks that version up in `PriceVersion`, refuses a price that isn't that version's (`PRICE_VERSION_MISMATCH`), needs a note when the agreed price differs, and sets the cost itself. So an exchange can never sneak goods out at a price nobody set, and the owner's profit figures stay right. The same "saved and flagged" rules as sales apply: an item that takes stock below zero, sells below cost (owner only) or uses an older price is flagged, never refused.
+
+**Settling, in two directions.** If what goes out is worth **more** than what comes back, the customer pays the difference: now (cash or MoMo, `extraPaid`) or on credit (`extraCredit`, which becomes a new debt for the customer, an `exchange_credit` lot in the debt rule). If it's worth **less**, the difference is settled exactly like a return: off that sale's debt first, then money back, credit or no refund. The database checks both sums, so an exchange can never create or lose money.
+
+**One handler, not two.** Returns and exchanges share one piece of code: the same customer-first lock order, the same checks on the items coming back, the same flags. An exchange just adds the items going out (their products are locked after the sale's lines, in ID order, following the global lock order) and the two extra settlement fields. Less code means fewer places for the two to drift apart.
+
+**Below zero, worked out before saving.** The correction's own `belowZeroOnArrival` flag is set once and never changed, so the server works out each outgoing item's stock **before** it saves anything, counting the items coming back to the same shelf in this exchange.
+
+**Returning goods you got in an exchange (25 Nov 2026).** A customer swaps shoes for a bag, then brings the bag back. The bag isn't a line of the original sale, so the return names **the exchange's going-out item** instead (`exchangeItemId`). The rules are the same as for a sale line, just measured from the bag's own story: at most what went out, valued at the price it went out at, and the return period counted from the day of the exchange. One more change makes the money right: if part of the bag was bought on credit, that debt belongs to the sale, so "debt on that same sale first" now means the sale's credit part **and** any exchange credit against it, oldest first. In the worked example (server plan, case 4) the bag (GH₵ 150.00) comes back: GH₵ 20.00 comes off the exchange's credit and GH₵ 130.00 (the GH₵ 100.00 paid for the shoes plus the GH₵ 30.00 paid in the exchange) goes back in cash, leaving the customer at zero.
+
+## BE11: Expenses (Epic 6b)
+
+**What it does.** Anyone in the shop can record money paid out (the market levy, porters, transport, food) with how it was paid, cash or MoMo. The owner and managers see every expense; a sales associate sees only their own. That matters for the day close: if an associate paid the porters from their cash and couldn't record it, their cash would come up short.
+
+**Two kinds of record, two sets of rules.** A **category** ("Porters") is an *editable* record, like a product: it can be renamed or hidden, every change is kept in `ChangeLog`, and two phones' edits follow "last change received wins". Anyone may *add* one, because the app creates a starter category ("Market levy", "Transport", … in the person's language) the first time it's used. Only the owner and managers may *rename or hide* one. Two phones creating "Porters" offline both succeed, and the second gets a warning, never an error, for the same reason as duplicate product names. An **expense** is a *permanent* record, like a sale: it can never be edited or deleted.
+
+**Fixing a wrong expense: a reversal.** The same rules as repayments and write-offs: the owner or a manager records a reversal that cancels the original **in full** (the server copies its amount, method and category, so nothing can be "half reversed"), with a reason, and then records the right amount as a new expense. A unique key in the database makes "once only" impossible to break, even when two phones reverse the same expense at the same moment (a concurrency test checks it). An associate can't reverse: they ask the manager.
+
+**Which day it counts on.** Every expense stores a `businessDate`, the day it lowers the expected cash or MoMo in the daily summary (BE12). It's the day it was recorded, in the business's time zone, or, if the person chose "spent on" another day, that day: at most 7 days before the day the phone recorded it, and never in the future. The 7 days count from when the *phone* recorded it, so an expense recorded offline and synced a few days later isn't refused. A reversal counts on its own day, because that's when the money was corrected.
+
+## BE12: The daily summary and closing the day (Epic 6)
+
+**What it does.** At the end of the day the owner or manager sees how the day went (sales, money in by cash and MoMo, credit given, debts collected, refunds, expenses, who did what, price changes, things to check) and **closes the day**: they count the drawer and the MoMo balance and compare each with what the records say should be there. The owner also sees the day's profit.
+
+**One rule, two places: the day rule.** Like the stock, sale and reminder rules, the day's money is worked out by a small pure function, `src/services/dayRule.js`, with no database. The phone has its own copy, and both are tested against the same fixtures (`tests/fixtures/day-rule.json`, copied into `api.md`; every number in them was worked out by hand). That's what lets a manager close the day **offline**: the phone works out "expected cash" from the rows it holds. The server's `GET /api/reports/day` runs the very same function on its complete records.
+
+**Expected money, per payment method.** For each method: the change the drawer started with (cash only) + sale payments + debts collected + extra paid in exchanges − refunds − expenses. Reversals count on **their own** day, with the amount subtracted, so a repayment reversed today lowers today's expected MoMo, not the day the money was first recorded.
+
+**Profit, honestly.** Profit counts the moment goods are sold, even on credit (the owner's choice: "profit includes credit sales not yet paid"). A return gives back the value but the goods come back to stock, so the cost comes back too; a damaged return's cost doesn't (it's a loss at its selling price). An exchange adds the profit of what went out and takes away what came in. Expenses come off. Debts written off and stock losses are shown separately ("Not taken off profit above"), so the owner sees them without the profit figure mixing two different things. If any line has no cost price, profit says "incomplete" rather than guessing.
+
+**The close is a permanent record, and a wrong one is closed again.** Like a sale, a close is never edited. A miscounted drawer is fixed by **closing the same day again**, naming the close it replaces and why. The latest close is the one in effect; the earlier ones stay visible beneath it.
+
+**Two phones closing at once.** If the owner and the manager both close the day offline, both counts are kept. The server numbers a day's closes (`closeNumber` 1, 2, 3…) while holding a lock on the shop's row, so two closes can't both become number 1; the one that arrives second becomes the next close and is flagged `closedTwice`: "check which count is right". No one's count is thrown away.
+
+**Records that arrive after closing.** A phone that was offline may send a 3 pm sale after the day was closed at 6 pm. It still counts on its own day (the money really was taken then), gets the `afterDayClose` flag, and the day's report lists it under "arrived after closing" with how much it adds to each method, next to the close's difference: if the drawer was GH₵ 30 over and a GH₵ 30 cash sale arrived late, that explains it.
+
+**A lesson about locks and snapshots.** The first version checked "was this day already closed?" before locking the customer for a repayment. MySQL's default isolation takes a *snapshot* at the first plain read, so the rest of the transaction kept seeing the world as it was then, and a repayment made at the same moment by another phone went unseen in the balance rebuild. The torture test caught it. Rule: lock first, then read. The server plan's lock-order section now says so.
+
+**Try it.** Postman's "BE12 Daily summary and closing the day" folder: record a few sales and an expense, `GET /api/reports/day`, close the day (`dayClose.create`), push a late sale, and look at `arrivedAfterClose`. In MySQL Workbench: `SELECT * FROM DayClose ORDER BY businessDate, closeNumber;` and `SELECT * FROM DayCloseLine;`.
+
+**How much to check, not just that something's wrong.** A return flagged "Refund to check" now also keeps `refundExcessMinor`: how much more money went back than was paid for that sale, worked out when it arrived and never changed (it's a permanent record). Each correction counts only its own refund: if an earlier return already gave back too much, a later one doesn't count that excess again, so a sale's excesses always add up to exactly how much more went back than was paid. Only the owner and managers see it.
+
+## BE15: Downloading records and closing a business
+
+**What it does.** The owner can download her records as CSV files (products and stock, customers and balances, sales, repayments, expenses) that open in Excel or Google Sheets. She can also close her business: her staff lose access straight away, and everything is deleted 30 days later, unless she cancels first.
+
+**CSV, written by hand.** The project writes its own CSV (no library). Three details matter. A **byte-order mark** at the start tells Excel the file is UTF-8, so "₵" shows correctly. **Amounts are plain numbers** (`120.00`) with the currency in the column heading, so Excel can add them up; a reversal is its own line with a negative amount, so a column's total is what really happened. And the **formula guard**: if a customer's name is typed as `=HYPERLINK("http://…","Click")`, Excel would run it when the owner opens the file and could send her to a harmful website (a "CSV injection" or "formula injection"). Every cell a person typed that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front, which makes Excel show it as text. Numbers the server worked out never get one.
+
+**Streaming.** A big shop's sales file can be large, and the free server is small. The file is written line by line as rows are read from the database, a page at a time, and the server waits when the phone is slower than the database (`drain`). The checks (who, which file, which dates) all happen before the first byte, so a mistake is still a normal error answer.
+
+**Closing without signing anyone out.** Closing sets the business to `closing`. Every request for that business then answers `BUSINESS_CLOSING`, except the owner's download, her "Cancel closing" and her `GET /auth/me`. Nobody's sign-in changes, so a manager who also works for another shop keeps using that one.
+
+**Deleting a whole business, safely.** This is the only time permanent records are deleted, so it lives in one place, `deleteBusinessData`, and only the purge support script calls it. It refuses unless the business has been closing for 30 days. Instead of a hand-written list of tables (which a later task could forget to update), it asks the database itself which tables have a `businessId`, and uses the database's own foreign keys to delete children before parents. Some tables point at themselves (a reversal points at the repayment it cancels; a day close at the close it replaced), so those are emptied in rounds: each round deletes the rows nothing points at any more. Photo files go first, then all the rows in one transaction, with a `SupportAction` record written in the same transaction: the log outlives the business. People's accounts stay, because they may work for other shops.
+
+**The purge script's guard rails.** `npm run support:purge-closed` on its own only lists closing businesses. Deleting one needs its ID, the business's name typed again, and `--backup-taken` with today's date: the script can't see backups, so the person running it has to say they took one today.
+
+**Try it.** In Postman, use the "BE15" folder: download each file and open it in Excel; then close the business, try a staff member's sync (403 `BUSINESS_CLOSING`), and cancel. In MySQL Workbench: `SELECT status, closeRequestedAt FROM Business;` and, after a purge on the development database, `SELECT * FROM SupportAction;`.
+
+## BE16: The practice shop
+
+**What it does.** Sales can never be deleted, so a new seller's training sales would stay in the real books forever. Each business therefore gets a practice shop: same people, same roles, sample products and customers, and nothing recorded there is real.
+
+**Why it's simply a second business.** Everything that keeps two traders' records apart already works (every row has a `businessId`, every query is limited to one). Making practice a business of its own reuses all of that, instead of a "this is only training" mark on real records that some report could forget to check.
+
+**The samples use the real code.** They're made by the same operation handlers as a phone's own records, so their prices, stock and debt can't differ from what the app would produce.
+
+**The reset problem.** Picture a phone that's offline while the owner resets the practice shop. Later it connects and sends yesterday's practice sales into the fresh shop. So each reset gives the shop a new number, and phones send the number they know. An old one is refused (`PRACTICE_RESET`), and the phone clears its practice records. The number is checked twice: when the request arrives, and again inside the transaction while holding the shop's row, in case the reset lands in between.
+
+**Taking turns.** If someone is added to the team at the very moment the practice shop is being made, each side could miss the other. Both transactions begin by updating the same row (the real business), so the second waits for the first and then sees its result.
+
+**Try it.** Postman's "BE16 Practice shop" folder. In MySQL Workbench: `SELECT id, isPractice, practiceForBusinessId, practiceNumber FROM Business;`, then reset and run it again.
+
+## BE17: Support tools and error monitoring
+
+**What it's for.** Shops will say "it's not working", and sometimes an owner will be locked out with no way into her email. The developer needs to help without ever seeing a trader's records, and without leaving a back door on the internet.
+
+**Why scripts, not an admin page (ADR-13).** An admin page would be one more thing on the internet for attackers to try. The support tools are command-line scripts in `scripts/support/`, run from the developer's laptop with the production settings. Nobody on the internet can reach them, because they aren't on the server at all.
+
+**The rules every script shares** (`scripts/support/common.js`):
+- **`--reason "…"` is required**, even by the read-only scripts. Typing why makes you stop and think, and the reason is kept.
+- **Every change is written in `SupportAction`, in the same transaction as the change.** If the change is saved, so is its record; if it fails, neither is saved. The record says who ran it (the laptop's user name), why and when. It has no foreign keys, so it survives even a deleted business.
+- **No customer data is printed:** only people, roles and counts.
+
+**The scripts.**
+- `support:find`: who is this person, which businesses are they in, with whom, and do their phones sync? Looking someone up is recorded too, because looking at someone's account should leave a trace.
+- `support:counts`: how many businesses, people, phones and records today. Practice shops are left out (they're copies, not more customers).
+- `support:reset-owner-password`: the last resort, only after confirming who she is in person or by phone. It also asks for **her phone number**, so a mistyped business ID can never reset someone else. It ends every sign-in she has, makes any reset link already emailed unusable, and she must choose her own password when she signs in.
+- `support:rebuild-balances`: when `check:balances` finds a customer whose stored balance doesn't match their records. The permanent records (sales, repayments…) are the truth; balances, debt lots and allocations are worked out from them. The script works them out again, one customer at a time, **holding the same customer lock a sync takes**. A repayment arriving at that moment simply waits, so the two can't overwrite each other. Permanent records are only read.
+- `support:purge-closed` (from BE15) and `support:sentry-check` (below).
+
+**Error monitoring (Sentry).** When something breaks for a trader, the server's logs have the details, but nobody reads logs all day. Sentry collects errors and tells you. The danger is that error reports love to include everything: the request, cookies, the values being saved. So we don't filter Sentry's report; we **throw it away and build a new one** from a short allow-list (`src/lib/monitoring.js`):
+- the error's type and message, with emails, phone numbers and token-like text replaced by `[email]`, `[number]` and `[removed]`; database errors get no message at all;
+- where in the code it happened;
+- the route pattern (`/api/team/:membershipId`, never the real address);
+- the request ID, and the user, business and phone IDs.
+
+Anything else, including what a future Sentry version might add, never leaves the server. That's the difference between an allow-list (only what's listed goes) and a block-list (everything goes except what we remembered to block).
+
+**Why it's optional.** Without `SENTRY_DSN` Sentry is simply off and errors stay in the logs, so the server never fails to start because of a missing monitoring key. In production it logs a warning, so it isn't forgotten.
+
+**The version.** `GET /api/health` returns `APP_VERSION`, the release you deployed. When a trader sends "Report a problem", you know exactly which server version they were talking to.
+
+**Try it.**
+- `npm run support:sentry-check -- --dry-run --reason "trying it"` prints the exact report that would be sent for a test error full of fake personal data. Look for `[number]`, `[email]` and `[removed]`.
+- `npm run support:find -- --phone "024 123 4567" --reason "trying it"` on your development database. Then in MySQL Workbench: `SELECT action, userId, performedBy, reason, details, createdAt FROM SupportAction ORDER BY createdAt DESC;`

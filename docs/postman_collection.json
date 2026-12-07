@@ -44,6 +44,11 @@
     {
       "key": "staffPhone",
       "value": "0201234567"
+    },
+    {
+      "key": "expectedVersion",
+      "value": "",
+      "description": "BE17: the APP_VERSION you just deployed (empty: not checked)."
     }
   ],
   "item": [
@@ -54,7 +59,8 @@
           "name": "GET /api/health",
           "request": {
             "method": "GET",
-            "url": "{{baseUrl}}/api/health"
+            "url": "{{baseUrl}}/api/health",
+            "description": "Since BE17, `version` is the server's APP_VERSION (package.json's version when it is not set). Set the collection variable expectedVersion to check a deploy."
           },
           "event": [
             {
@@ -63,7 +69,8 @@
                 "exec": [
                   "pm.test('200 with status ok', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('ok'); pm.expect(pm.response.json().database).to.eql('ok'); });",
                   "pm.test('has X-Request-Id', () => pm.response.to.have.header('X-Request-Id'));",
-                  "pm.test('security headers', () => { pm.response.to.have.header('X-Content-Type-Options', 'nosniff'); pm.response.to.have.header('X-Frame-Options', 'DENY'); pm.response.to.have.header('Referrer-Policy', 'no-referrer'); pm.response.to.have.header('Cache-Control', 'no-store'); pm.response.to.not.have.header('X-Powered-By'); });"
+                  "pm.test('security headers', () => { pm.response.to.have.header('X-Content-Type-Options', 'nosniff'); pm.response.to.have.header('X-Frame-Options', 'DENY'); pm.response.to.have.header('Referrer-Policy', 'no-referrer'); pm.response.to.have.header('Cache-Control', 'no-store'); pm.response.to.not.have.header('X-Powered-By'); });",
+                  "pm.test('version is a release version (BE17)', () => { const v = pm.response.json().version; pm.expect(v).to.match(/^[A-Za-z0-9._+-]{1,64}$/); const want = pm.collectionVariables.get('expectedVersion'); if (want) pm.expect(v).to.eql(want); });"
                 ]
               }
             }
@@ -1735,6 +1742,493 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "BE10 Returns and exchanges (signed; run BE8 first; replace <CODE> with your device code)",
+      "description": "A cash sale from the BE8 folder returned (back in stock), then the same line again as damaged. The second return of a 1-item line is saved and flagged overReturn. Pull afterwards to see the correction row and the return_in / removal movements.",
+      "item": [
+        {
+          "name": "POST /api/sync/push (correction.create: return, back in stock, cash back) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1010-4c2d-8e3f-4a5b6c7d8e10\",\"type\":\"correction.create\",\"recordedOnline\":true,\"payload\":{\"correctionId\":\"3d9c0a11-1010-4b1c-8d2e-3f4a5b6c7d10\",\"type\":\"return\",\"receiptNumber\":\"<CODE>-0051\",\"locationId\":\"<your shop id>\",\"saleId\":\"<a sale id from BE8>\",\"customerId\":null,\"reason\":\"wrong_size\",\"items\":[{\"itemId\":\"8e41aa10-1010-4c2d-8e3f-4a5b6c7d8e10\",\"saleItemId\":\"<that sale's line id>\",\"quantityUnits\":1,\"priceMinor\":12000,\"condition\":\"restock\"}],\"valueInMinor\":12000,\"debtReducedMinor\":0,\"refundMinor\":12000,\"refundMethod\":\"cash\",\"keptAsCreditMinor\":0,\"noRefundMinor\":0,\"recordedAt\":\"<now, ISO>\"}}]}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/sync/push (correction.create: the same line again, damaged: saved, flagged overReturn and refundCheck) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1011-4c2d-8e3f-4a5b6c7d8e11\",\"type\":\"correction.create\",\"recordedOnline\":true,\"payload\":{\"correctionId\":\"3d9c0a11-1011-4b1c-8d2e-3f4a5b6c7d11\",\"type\":\"return\",\"receiptNumber\":\"<CODE>-0052\",\"locationId\":\"<your shop id>\",\"saleId\":\"<a sale id from BE8>\",\"customerId\":null,\"reason\":\"wrong_size\",\"items\":[{\"itemId\":\"8e41aa10-1011-4c2d-8e3f-4a5b6c7d8e11\",\"saleItemId\":\"<that sale's line id>\",\"quantityUnits\":1,\"priceMinor\":12000,\"condition\":\"damaged\",\"removalId\":\"b7f0aa10-1011-4c2d-8e3f-4a5b6c7d8e11\"}],\"valueInMinor\":12000,\"debtReducedMinor\":0,\"refundMinor\":12000,\"refundMethod\":\"cash\",\"keptAsCreditMinor\":0,\"noRefundMinor\":0,\"recordedAt\":\"<now, ISO>\"}}]}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/sync/push (correction.create: exchange size 40 for 41 at the same price) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1012-4c2d-8e3f-4a5b6c7d8e12\",\"type\":\"correction.create\",\"recordedOnline\":true,\"payload\":{\"correctionId\":\"3d9c0a11-1012-4b1c-8d2e-3f4a5b6c7d12\",\"type\":\"exchange\",\"receiptNumber\":\"<CODE>-0053\",\"locationId\":\"<your shop id>\",\"saleId\":\"<a sale id from BE8>\",\"customerId\":null,\"reason\":\"wrong_size\",\"items\":[{\"itemId\":\"8e41aa10-1012-4c2d-8e3f-4a5b6c7d8e12\",\"saleItemId\":\"<that sale's line id>\",\"quantityUnits\":1,\"priceMinor\":12000,\"condition\":\"restock\"}],\"outItems\":[{\"itemId\":\"8e41aa10-1013-4c2d-8e3f-4a5b6c7d8e13\",\"productId\":\"d52137d3-810d-4235-a7b7-c66b25412e04\",\"sizeId\":\"6c2e1f00-1a2b-4c3d-8e4f-5a6b7c8d9e10\",\"quantityUnits\":1,\"productVersion\":1,\"sizeVersion\":1,\"setPriceMinor\":12000,\"agreedPriceMinor\":12000,\"lineTotalMinor\":12000}],\"valueInMinor\":12000,\"valueOutMinor\":12000,\"debtReducedMinor\":0,\"refundMinor\":0,\"refundMethod\":null,\"keptAsCreditMinor\":0,\"noRefundMinor\":0,\"extraPaidMinor\":0,\"extraPaidMethod\":null,\"extraCreditMinor\":0,\"recordedAt\":\"<now, ISO>\"}}]}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "BE11 Expenses (signed; any role records, owner or manager reverses)",
+      "description": "Add a category and an expense in one push, then reverse it. Pull afterwards to see the expenseCategory and expense rows (with businessDate).",
+      "item": [
+        {
+          "name": "POST /api/sync/push (expenseCategory.upsert + expense.create: porters, GH₵ 20.00 cash) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1111-4c2d-8e3f-4a5b6c7d8e21\",\"type\":\"expenseCategory.upsert\",\"recordedOnline\":true,\"payload\":{\"categoryId\":\"1e2f3a4b-1111-4c2d-8e3f-4a5b6c7d8e11\",\"baseVersion\":null,\"fields\":{\"name\":\"Porters\"}}},{\"opId\":\"0e5f6a7b-1111-4c2d-8e3f-4a5b6c7d8e22\",\"type\":\"expense.create\",\"recordedOnline\":true,\"payload\":{\"expenseId\":\"4c5d6e7f-1111-4c2d-8e3f-4a5b6c7d8e11\",\"locationId\":\"<your shop id>\",\"categoryId\":\"1e2f3a4b-1111-4c2d-8e3f-4a5b6c7d8e11\",\"description\":\"Two porters\",\"amountMinor\":2000,\"method\":\"cash\",\"recordedAt\":\"<now, ISO>\"}}]}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/sync/push (expense.create: reverse it, owner or manager) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1111-4c2d-8e3f-4a5b6c7d8e23\",\"type\":\"expense.create\",\"recordedOnline\":true,\"payload\":{\"expenseId\":\"5d6e7f80-1111-4c2d-8e3f-4a5b6c7d8e11\",\"locationId\":\"<your shop id>\",\"correctsExpenseId\":\"4c5d6e7f-1111-4c2d-8e3f-4a5b6c7d8e11\",\"correctionReason\":\"Typed 200 instead of 20\",\"recordedAt\":\"<now, ISO>\"}}]}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "BE13 Reminders (signed; owner or manager phone; run BE9 first)",
+      "description": "The phone builds \"Remind today\" itself (offline) with the reminder rule in api.md; GET /api/reports/reminders is the server's check. Use a customer with a debt brought forward at least 7 days old (BE9 folder) to see someone on the list.",
+      "item": [
+        {
+          "name": "GET /api/reports/reminders (who is due today) — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path /api/reports/reminders --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/reports/reminders",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "POST /api/sync/push (reminder.record: Send was tapped) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1313-4c2d-8e3f-4a5b6c7d8e13\",\"type\":\"reminder.record\",\"recordedOnline\":true,\"payload\":{\"reminderId\":\"5c7e1d2a-1313-4b1c-8d2e-3f4a5b6c7d13\",\"customerId\":\"<a customer id>\",\"channel\":\"whatsapp\",\"recordedAt\":\"<now, ISO>\"}}]}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/sync/push (customer.upsert: pause reminders until a date) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1314-4c2d-8e3f-4a5b6c7d8e14\",\"type\":\"customer.upsert\",\"recordedOnline\":true,\"payload\":{\"customerId\":\"<a customer id>\",\"baseVersion\":<its version>,\"fields\":{\"remindersPausedUntil\":\"2026-12-05\"}}}]}"
+            }
+          }
+        },
+        {
+          "name": "GET /api/reports/reminders again (the reminded and the paused customer are gone) — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path /api/reports/reminders --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/reports/reminders",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "BE12 Daily summary and closing the day (signed; owner or manager)",
+      "item": [
+        {
+          "name": "GET /api/reports/day (today; owner sees profit, a manager doesn't, an associate gets 403) — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path '/api/reports/day' --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/reports/day",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "GET /api/reports/day?date=2026-11-28 (a past day) — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path '/api/reports/day?date=2026-11-28' --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/reports/day?date=2026-11-28",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "POST /api/sync/push (dayClose.create: count cash and MoMo with GH₵ 20.00 change to start; replace the expected amounts with the report's, a difference needs a reason) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1212-4c2d-8e3f-4a5b6c7d8e01\",\"type\":\"dayClose.create\",\"recordedOnline\":true,\"payload\":{\"dayCloseId\":\"e1f2a3b4-1212-4c2d-8e3f-4a5b6c7d8e01\",\"locationId\":\"<your shop id>\",\"businessDate\":\"<today, YYYY-MM-DD>\",\"startingCashMinor\":2000,\"lines\":[{\"method\":\"cash\",\"expectedMinor\":\"<expectedMinor for cash from the report>\",\"countedMinor\":15000,\"differenceReason\":\"wrong_change\"},{\"method\":\"mobile_money\",\"expectedMinor\":\"<expectedMinor for mobile_money>\",\"countedMinor\":\"<the same>\"}],\"recordedAt\":\"<now, ISO>\"}}]}"
+            }
+          }
+        },
+        {
+          "name": "POST /api/sync/push (dayClose.create again: Close again, naming the first close, with a reason → closeNumber 2) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/sync/push --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/sync/push",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"deviceId\":\"<your test device id>\",\"operations\":[{\"opId\":\"0e5f6a7b-1212-4c2d-8e3f-4a5b6c7d8e02\",\"type\":\"dayClose.create\",\"recordedOnline\":true,\"payload\":{\"dayCloseId\":\"e1f2a3b4-1212-4c2d-8e3f-4a5b6c7d8e02\",\"locationId\":\"<your shop id>\",\"businessDate\":\"<today, YYYY-MM-DD>\",\"startingCashMinor\":2000,\"lines\":[{\"method\":\"cash\",\"expectedMinor\":\"<expectedMinor for cash from the report>\",\"countedMinor\":15000,\"differenceReason\":\"wrong_change\"},{\"method\":\"mobile_money\",\"expectedMinor\":\"<expectedMinor for mobile_money>\",\"countedMinor\":\"<the same>\"}],\"recordedAt\":\"<now, ISO>\",\"replacesDayCloseId\":\"e1f2a3b4-1212-4c2d-8e3f-4a5b6c7d8e01\",\"replaceReason\":\"Counted the drawer again\"}}]}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "BE15 Download records and close the business (signed; owner)",
+      "item": [
+        {
+          "name": "GET /api/export/products.csv (owner; a manager gets 403) — Send and Download, open in Excel — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path '/api/export/products.csv' --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/export/products.csv",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "GET /api/export/customers.csv — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path '/api/export/customers.csv' --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/export/customers.csv",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "GET /api/export/sales.csv?from=&to= (at most 366 days) — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path '/api/export/sales.csv?from=2026-11-01&to=2026-11-30' --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/export/sales.csv?from=2026-11-01&to=2026-11-30",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "GET /api/export/repayments.csv?from=&to= — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path '/api/export/repayments.csv?from=2026-11-01&to=2026-11-30' --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/export/repayments.csv?from=2026-11-01&to=2026-11-30",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "GET /api/export/expenses.csv?from=&to= — add the 4 signing headers from: npm run dev:sign -- headers --method GET --path '/api/export/expenses.csv?from=2026-11-01&to=2026-11-30' --business <id>",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/export/expenses.csv?from=2026-11-01&to=2026-11-30",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "POST /api/business/close (current password + the business name; staff then get 403 BUSINESS_CLOSING) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path '/api/business/close' --business <id> --body '<the exact JSON below>'",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/business/close",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"currentPassword\":\"<your password>\",\"confirmName\":\"<your business name>\"}"
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/business/close (cancel within 30 days) — add the 4 signing headers from: npm run dev:sign -- headers --method DELETE --path '/api/business/close' --business <id>",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/business/close",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "BE16 Practice shop (signed; X-Business is the REAL business)",
+      "item": [
+        {
+          "name": "POST /api/practice/open (any member; 201 the first time, then 200) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/practice/open --business <id>",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/practice/open",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "POST /api/practice/reset (owner; practiceNumber goes up by 1) — add the 4 signing headers from: npm run dev:sign -- headers --method POST --path /api/practice/reset --business <id>",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/practice/reset",
+            "header": [
+              {
+                "key": "X-Requested-With",
+                "value": "XMLHttpRequest"
+              },
+              {
+                "key": "X-Business",
+                "value": "{{businessId}}"
+              }
+            ]
+          }
         }
       ]
     }

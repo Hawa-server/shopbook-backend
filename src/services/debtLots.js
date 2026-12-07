@@ -41,6 +41,24 @@ const openingEvent = (o, timeZone) => ({
   kind: 'opening_debt', id: o.id, effectiveAt: startOfDay(String(o.owedSince), timeZone), recordedAt: o.recordedAt, amountMinor: num(o.amountMinor),
 });
 
+// A correction's events (BE10). Its debt part reduces ONLY its own sale's
+// lot, and what it keeps as credit becomes a credit lot (the debt rule's
+// `return` event). From Part B, an exchange's credit part is a new debt
+// (`exchange_credit`). A correction with none of these has no event.
+function correctionEvents(c) {
+  const events = [];
+  if (num(c.debtReducedMinor) > 0 || num(c.keptAsCreditMinor) > 0) {
+    events.push({
+      kind: 'return', id: c.id, effectiveAt: c.recordedAt, recordedAt: c.recordedAt, saleId: c.originalSaleId,
+      debtReducedMinor: num(c.debtReducedMinor), keptAsCreditMinor: num(c.keptAsCreditMinor),
+    });
+  }
+  if (num(c.extraCreditMinor) > 0) {
+    events.push({ kind: 'exchange_credit', id: c.id, effectiveAt: c.recordedAt, recordedAt: c.recordedAt, amountMinor: num(c.extraCreditMinor), saleId: c.originalSaleId });
+  }
+  return events;
+}
+
 // The originals still in effect: neither a reversal, nor reversed by one.
 function inEffect(rows, column) {
   const reversed = new Set(rows.map((r) => r[column]).filter(Boolean));
@@ -50,18 +68,22 @@ function inEffect(rows, column) {
 // Every event of one customer, from their permanent records.
 async function loadEvents(models, transaction, { businessId, customerId, timeZone }) {
   const where = { businessId, customerId };
-  const [sales, repayments, writeOffs, openings] = await Promise.all([
+  const [sales, repayments, writeOffs, openings, corrections] = await Promise.all([
     // Plain rows (raw), not Sequelize objects: thousands of them stay fast.
     models.Sale.findAll({ where: { ...where, creditMinor: { [Op.gt]: 0 } }, attributes: ['id', 'creditMinor', 'recordedAt'], raw: true, transaction }),
     models.Repayment.findAll({ where, attributes: ['id', 'amountMinor', 'recordedAt', 'correctsRepaymentId'], raw: true, transaction }),
     models.DebtWriteOff.findAll({ where, attributes: ['id', 'amountMinor', 'recordedAt', 'correctsDebtWriteOffId'], raw: true, transaction }),
     models.OpeningDebt.findAll({ where, attributes: ['id', 'amountMinor', 'owedSince', 'recordedAt', 'correctsOpeningDebtId'], raw: true, transaction }),
+    models.Correction.findAll({
+      where, attributes: ['id', 'originalSaleId', 'debtReducedMinor', 'keptAsCreditMinor', 'extraCreditMinor', 'recordedAt'], raw: true, transaction,
+    }),
   ]);
   return [
     ...sales.map(saleEvent),
     ...inEffect(repayments, 'correctsRepaymentId').map(repaymentEvent),
     ...inEffect(writeOffs, 'correctsDebtWriteOffId').map(writeOffEvent),
     ...inEffect(openings, 'correctsOpeningDebtId').map((o) => openingEvent(o, timeZone)),
+    ...corrections.flatMap(correctionEvents),
   ];
 }
 
@@ -132,7 +154,9 @@ async function rebuildFull(models, transaction, { businessId, customerId, timeZo
   const wanted = { DebtLot: result.debtLots, CreditLot: result.creditLots, DebtAllocation: result.allocations };
   const plan = {};
   for (const t of TABLES) {
-    const stored = new Map((await models[t.model].findAll({ where: ids, raw: true, transaction })).map((r) => [r.id, r]));
+    // Only what sameRow compares (fewer columns to read and parse: faster).
+    const attributes = ['id', t.amount, 'orderKey', ...(t.model === 'DebtAllocation' ? [] : ['originalMinor'])];
+    const stored = new Map((await models[t.model].findAll({ where: ids, attributes, raw: true, transaction })).map((r) => [r.id, r]));
     const rows = wanted[t.model].map((w) => t.toRow(ids, w));
     const wantedIds = new Set(rows.map((r) => r.id));
     plan[t.model] = {
@@ -170,6 +194,13 @@ async function applyNewEvent(models, transaction, { businessId, customerId, time
   // The open lots are all the newest event can touch (closed ones add 0 to the balance).
   const toLot = (r, amount) => ({ ...r, originalMinor: num(r.originalMinor), [amount]: num(r[amount]) });
   const openDebt = (await models.DebtLot.findAll({ where: { ...ids, outstandingMinor: { [Op.gt]: 0 } }, raw: true, transaction })).map((r) => toLot(r, 'outstandingMinor'));
+  // An open exchange-credit lot belongs to the sale its exchange corrected (BE10): find which.
+  const exchangeLots = openDebt.filter((l) => l.sourceType === 'exchange_credit');
+  if (exchangeLots.length > 0) {
+    const sales = await models.Correction.findAll({ where: { businessId, id: exchangeLots.map((l) => l.sourceId) }, attributes: ['id', 'originalSaleId'], raw: true, transaction });
+    const saleOf = new Map(sales.map((c) => [c.id, c.originalSaleId]));
+    for (const l of exchangeLots) l.saleId = saleOf.get(l.sourceId);
+  }
   const openCredit = (await models.CreditLot.findAll({ where: { ...ids, remainingMinor: { [Op.gt]: 0 } }, raw: true, transaction })).map((r) => toLot(r, 'remainingMinor'));
   const state = rule.withLots(rule.emptyState(businessId), openDebt, openCredit);
   const before = new Map([...openDebt.map((l) => [l.id, l.outstandingMinor]), ...openCredit.map((c) => [c.id, c.remainingMinor])]);
@@ -193,4 +224,4 @@ async function applyNewEvent(models, transaction, { businessId, customerId, time
   return { changed, ...totals };
 }
 
-module.exports = { loadEvents, rebuildFull, applyNewEvent, saleEvent, repaymentEvent, writeOffEvent, openingEvent };
+module.exports = { loadEvents, rebuildFull, applyNewEvent, saleEvent, repaymentEvent, writeOffEvent, openingEvent, correctionEvents };

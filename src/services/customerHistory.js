@@ -1,5 +1,5 @@
 // A customer's history (BE9, Epic 4 AC20): every sale to them, repayment,
-// write-off and debt brought forward, with each reversal, NEWEST FIRST, and
+// write-off, debt brought forward and (BE10) return or exchange, with each reversal, NEWEST FIRST, and
 // the customer's balance AFTER each one.
 //
 // The balance after each step is a running total in the debt rule's own
@@ -24,9 +24,11 @@ async function customerHistory(s, models, { customerId, timeZone }) {
   const customer = UUID.test(id) ? await s.Customer.findOne({ where: { id } }) : null;
   if (!customer) throw new AppError(404, 'NOT_FOUND', 'Not found');
   const where = { customerId: id };
-  const [sales, repayments, writeOffs, openings] = await Promise.all([
+  const [sales, repayments, writeOffs, openings, corrections] = await Promise.all([
     s.Sale.findAll({ where }), s.Repayment.findAll({ where }), s.DebtWriteOff.findAll({ where }), s.OpeningDebt.findAll({ where }),
+    s.Correction.findAll({ where }),
   ]);
+  const saleReceipt = new Map(sales.map((r) => [r.id, r.receiptNumber]));
   const receiptOf = new Map(repayments.map((r) => [r.id, r.receiptNumber]));
 
   // One entry per record, with what it did to the balance (+ owed, − paid).
@@ -53,6 +55,16 @@ async function customerHistory(s, models, { customerId, timeZone }) {
       owedSince: r.owedSince, amountMinor: num(r.amountMinor),
       balanceChangeMinor: r.correctsOpeningDebtId ? -num(r.amountMinor) : num(r.amountMinor), recordedBy: r.recordedBy,
       reversesId: r.correctsOpeningDebtId ?? null, reason: r.correctionReason ?? null, note: r.note ?? null,
+    })),
+    // BE10: a return lowers what's owed by its debt part and what it kept as
+    // credit (extra beyond the sale's debt becomes credit: still −); an
+    // exchange on credit (Part B) adds its credit part.
+    ...corrections.map((r) => ({
+      type: r.type, id: r.id, kind: 'return', effectiveAt: r.recordedAt, recordedAt: r.recordedAt, receiptNumber: r.receiptNumber,
+      amountMinor: num(r.valueInMinor),
+      balanceChangeMinor: num(r.extraCreditMinor) - num(r.debtReducedMinor) - num(r.keptAsCreditMinor), recordedBy: r.recordedBy,
+      saleId: r.originalSaleId, saleReceiptNumber: saleReceipt.get(r.originalSaleId) ?? null,
+      refundMinor: num(r.refundMinor), refundMethod: r.refundMethod ?? null, reason: r.reason, note: r.note ?? null,
     })),
   ];
   entries.forEach((e) => { e.orderKey = rule.orderKeyOf(e); });

@@ -453,4 +453,4 @@ const authRoutes = [
   { business: false, signed: false, method: 'POST', path: '/api/auth/invitations/:membershipId/decline', build: (d) => [requireSession(d), requirePasswordChanged, requireTerms, answerInvitation(d, 'decline')] },
 ];
 
-module.exports = { authRoutes };
+module.exports = { authRoutes, checkCurrentPassword, limit };

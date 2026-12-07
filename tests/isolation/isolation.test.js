@@ -55,13 +55,14 @@ async function buildBusiness(label) {
   });
   const customerId = randomUUID();
   const saleId = randomUUID();
+  const saleItemId = randomUUID();
   await agent.post('/api/sync/push').set(biz(businessId)).send({
     deviceId: ownerDevice.deviceId,
     operations: [
       { opId: randomUUID(), type: 'customer.upsert', payload: { customerId, baseVersion: null, fields: { name: `Customer ${label}` } } },
       { opId: randomUUID(), type: 'sale.create', payload: {
         saleId, receiptNumber: `${ownerDevice.deviceCode}-0001`, locationId, customerId, priceType: 'retail',
-        items: [{ itemId: randomUUID(), productId, sizeId, quantityUnits: 1, productVersion: 1, sizeVersion: 1, setPriceMinor: 12000, agreedPriceMinor: 12000, lineTotalMinor: 12000 }],
+        items: [{ itemId: saleItemId, productId, sizeId, quantityUnits: 1, productVersion: 1, sizeVersion: 1, setPriceMinor: 12000, agreedPriceMinor: 12000, lineTotalMinor: 12000 }],
         payments: [], subtotalMinor: 12000, paidMinor: 0, creditMinor: 12000, recordedAt: new Date().toISOString(),
       } },
     ],
@@ -73,6 +74,25 @@ async function buildBusiness(label) {
     deviceId: ownerDevice.deviceId,
     operations: [{ opId: randomUUID(), type: 'product.upsert', payload: { productId, baseVersion: 1, fields: { photoId } } }],
   });
+  // BE11: a category and an expense.
+  const expenseCategoryId = randomUUID();
+  const expenseId = randomUUID();
+  await agent.post('/api/sync/push').set(biz(businessId)).send({
+    deviceId: ownerDevice.deviceId,
+    operations: [
+      { opId: randomUUID(), type: 'expenseCategory.upsert', payload: { categoryId: expenseCategoryId, baseVersion: null, fields: { name: `Levy ${label}` } } },
+      { opId: randomUUID(), type: 'expense.create', payload: { expenseId, locationId, categoryId: expenseCategoryId, amountMinor: 500, method: 'cash', recordedAt: new Date().toISOString() } },
+    ],
+  });
+  // BE12: a close of today.
+  const dayCloseId = randomUUID();
+  await agent.post('/api/sync/push').set(biz(businessId)).send({
+    deviceId: ownerDevice.deviceId,
+    operations: [{ opId: randomUUID(), type: 'dayClose.create', payload: {
+      dayCloseId, locationId, businessDate: require('../../src/lib/time').dateIn('Africa/Accra', ctx.clock.now()),
+      lines: [{ method: 'cash', expectedMinor: 500, countedMinor: 500 }], recordedAt: new Date(ctx.clock.now()).toISOString(),
+    } }],
+  });
   const repaymentId = randomUUID();
   await agent.post('/api/sync/push').set(biz(businessId)).send({
     deviceId: ownerDevice.deviceId,
@@ -81,13 +101,16 @@ async function buildBusiness(label) {
     } }],
   });
 
+  // BE16: both businesses also have a practice shop.
+  const practiceId = (await agent.post('/api/practice/open').set(biz(businessId))).body.practice.businessId;
+
   return {
     label, agent, businessId, ownerId: res.body.user.id, ownerPhone: body.phone, ownerPassword: body.password,
     staffId: staff.body.member.membershipId, staffPhone, staffTemp: staff.body.temporaryPassword,
     invitedId: invited.body.member.membershipId, invitee,
     removedId: removed.body.member.membershipId,
     memberIds: [staff.body.member.membershipId, invited.body.member.membershipId, removed.body.member.membershipId],
-    deviceId: ownerDevice.deviceId, deviceCode: ownerDevice.deviceCode, productId, sizeId, locationId, movementId, customerId, saleId, repaymentId, photoId,
+    deviceId: ownerDevice.deviceId, deviceCode: ownerDevice.deviceCode, productId, sizeId, locationId, movementId, customerId, saleId, saleItemId, repaymentId, photoId, expenseCategoryId, expenseId, dayCloseId, practiceId,
   };
 }
 
@@ -146,6 +169,63 @@ const CASES = {
     const sizeAfter = await db.getModels().ProductSize.findByPk(B.sizeId);
     expect([productAfter.name, productAfter.version, productAfter.businessId]).toEqual([productBefore.name, productBefore.version, B.businessId]);
     expect([sizeAfter.label, sizeAfter.version, sizeAfter.productId]).toEqual([sizeBefore.label, sizeBefore.version, B.productId]);
+
+    // BE10: a return from A naming B's sale (or B's sale line): answered like an
+    // unknown sale, nothing of B's changes (no correction, no stock movement).
+    const correctionsBefore = await db.getModels().Correction.count({ where: { businessId: B.businessId } });
+    const movementsBefore = await db.getModels().StockMovement.count({ where: { businessId: B.businessId } });
+    const returnTry = await A.agent.post('/api/sync/push').set(biz(A.businessId)).send({
+      deviceId: A.deviceId,
+      operations: [{ opId: randomUUID(), type: 'correction.create', payload: {
+        correctionId: randomUUID(), type: 'return', receiptNumber: `${A.deviceCode}-0090`, locationId: A.locationId, saleId: B.saleId, customerId: null,
+        reason: 'wrong_size', items: [{ itemId: randomUUID(), saleItemId: B.saleItemId, quantityUnits: 1, priceMinor: 12000, condition: 'restock' }],
+        valueInMinor: 12000, debtReducedMinor: 0, refundMinor: 12000, refundMethod: 'cash', keptAsCreditMinor: 0, noRefundMinor: 0, recordedAt: new Date().toISOString(),
+      } }],
+    });
+    expect(returnTry.body.results[0]).toMatchObject({ status: 'rejected', error: { code: 'NOT_FOUND' } });
+    // An exchange of A's own sale sending out B's product: answered like an unknown product.
+    const aOwnSale = await db.getModels().Sale.findOne({ where: { id: A.saleId }, include: [{ model: db.getModels().SaleItem, as: 'items' }] });
+    const exchangeTry = await A.agent.post('/api/sync/push').set(biz(A.businessId)).send({
+      deviceId: A.deviceId,
+      operations: [{ opId: randomUUID(), type: 'correction.create', payload: {
+        correctionId: randomUUID(), type: 'exchange', receiptNumber: `${A.deviceCode}-0091`, locationId: A.locationId, saleId: A.saleId, customerId: A.customerId,
+        reason: 'wrong_item', items: [{ itemId: randomUUID(), saleItemId: aOwnSale.items[0].id, quantityUnits: 1, priceMinor: 12000, condition: 'restock' }],
+        outItems: [{ itemId: randomUUID(), productId: B.productId, sizeId: B.sizeId, quantityUnits: 1, productVersion: 1, sizeVersion: 1, setPriceMinor: 12000, agreedPriceMinor: 12000, lineTotalMinor: 12000 }],
+        valueInMinor: 12000, valueOutMinor: 12000, debtReducedMinor: 0, refundMinor: 0, refundMethod: null, keptAsCreditMinor: 0, noRefundMinor: 0,
+        extraPaidMinor: 0, extraPaidMethod: null, extraCreditMinor: 0, recordedAt: new Date().toISOString(),
+      } }],
+    });
+    expect(exchangeTry.body.results[0]).toMatchObject({ status: 'rejected', error: { code: 'NOT_FOUND' } });
+    expect(await db.getModels().Correction.count({ where: { businessId: B.businessId } })).toBe(correctionsBefore);
+    expect(await db.getModels().StockMovement.count({ where: { businessId: B.businessId } })).toBe(movementsBefore);
+
+    // BE11: A naming B's category, editing it, or reversing B's expense: like unknown ones; B unchanged.
+    const bCategory = await db.getModels().ExpenseCategory.findByPk(B.expenseCategoryId, { raw: true });
+    const expenseTries = await A.agent.post('/api/sync/push').set(biz(A.businessId)).send({
+      deviceId: A.deviceId,
+      operations: [
+        { opId: randomUUID(), type: 'expense.create', payload: { expenseId: randomUUID(), locationId: A.locationId, categoryId: B.expenseCategoryId, amountMinor: 100, method: 'cash', recordedAt: new Date().toISOString() } },
+        { opId: randomUUID(), type: 'expenseCategory.upsert', payload: { categoryId: B.expenseCategoryId, baseVersion: 1, fields: { name: 'Taken over' } } },
+        { opId: randomUUID(), type: 'expense.create', payload: { expenseId: randomUUID(), locationId: A.locationId, correctsExpenseId: B.expenseId, correctionReason: 'x', recordedAt: new Date().toISOString() } },
+      ],
+    });
+    expect(expenseTries.body.results.map((r) => r.error.code)).toEqual(['NOT_FOUND', 'NOT_FOUND', 'NOT_FOUND']);
+    expect(await db.getModels().ExpenseCategory.findByPk(B.expenseCategoryId, { raw: true })).toEqual(bCategory);
+    expect(await db.getModels().Expense.count({ where: { correctsExpenseId: B.expenseId } })).toBe(0);
+
+    // BE12: A closing a day of B's shop, or "closing again" B's close: like unknown ones; B unchanged.
+    const today = require('../../src/lib/time').dateIn('Africa/Accra', ctx.clock.now());
+    const closeAt = new Date(ctx.clock.now()).toISOString();
+    const closesBefore = await db.getModels().DayClose.count({ where: { businessId: B.businessId } });
+    const closeTries = await A.agent.post('/api/sync/push').set(biz(A.businessId)).send({
+      deviceId: A.deviceId,
+      operations: [
+        { opId: randomUUID(), type: 'dayClose.create', payload: { dayCloseId: randomUUID(), locationId: B.locationId, businessDate: today, lines: [{ method: 'cash', expectedMinor: 0, countedMinor: 0 }], recordedAt: closeAt } },
+        { opId: randomUUID(), type: 'dayClose.create', payload: { dayCloseId: randomUUID(), locationId: A.locationId, businessDate: today, lines: [{ method: 'cash', expectedMinor: 0, countedMinor: 0 }], replacesDayCloseId: B.dayCloseId, replaceReason: 'x', recordedAt: closeAt } },
+      ],
+    });
+    expect(closeTries.body.results.map((r) => r.error.code)).toEqual(['NOT_FOUND', 'NOT_FOUND']);
+    expect(await db.getModels().DayClose.count({ where: { businessId: B.businessId } })).toBe(closesBefore);
 
     // Stock operations naming B's product, size or shop: answered like unknown ones, B's stock untouched.
     const { StockMovement, StockCount } = db.getModels();
@@ -231,6 +311,34 @@ const CASES = {
     expect((await B.agent.get(`/api/photos/${B.photoId}`).set(biz(B.businessId))).status).toBe(200);
     expect((await A.agent.get(`/api/photos/${B.photoId}`).set(biz(A.businessId))).status).toBe(404);
   },
+  'GET /api/reports/day': async () => {
+    const res = await A.agent.get('/api/reports/day').set(biz(A.businessId));
+    expect(res.status).toBe(200);
+    const text = JSON.stringify(res.body);
+    for (const leak of [B.saleId, B.repaymentId, B.expenseId, B.dayCloseId, B.ownerId, B.locationId, 'Sandal B']) expect(text).not.toContain(leak);
+    expect(res.body.closes.map((c) => c.id)).toEqual([A.dayCloseId]);
+  },
+  'GET /api/reports/reminders': async () => {
+    // B's customer is due a reminder in B (a debt brought forward from long ago).
+    await B.agent.post('/api/sync/push').set(biz(B.businessId)).send({
+      deviceId: B.deviceId,
+      operations: [{ opId: randomUUID(), type: 'openingDebt.create', payload: { openingDebtId: randomUUID(), customerId: B.customerId, amountMinor: 5000, owedSince: '2026-01-05', recordedAt: new Date().toISOString() } }],
+    });
+    const bList = await B.agent.get('/api/reports/reminders').set(biz(B.businessId));
+    expect(bList.body.customers.map((c) => c.customerId)).toContain(B.customerId);
+    // A's list never shows B's customers, and A can't record a reminder for one.
+    const aList = await A.agent.get('/api/reports/reminders').set(biz(A.businessId));
+    expect(aList.status).toBe(200);
+    expect(JSON.stringify(aList.body)).not.toContain(B.customerId);
+    expect(JSON.stringify(aList.body)).not.toContain('Customer B');
+    const before = await db.getModels().CustomerReminder.count({ where: { businessId: B.businessId } });
+    const tried = await A.agent.post('/api/sync/push').set(biz(A.businessId)).send({
+      deviceId: A.deviceId,
+      operations: [{ opId: randomUUID(), type: 'reminder.record', payload: { reminderId: randomUUID(), customerId: B.customerId, channel: 'whatsapp', recordedAt: new Date().toISOString() } }],
+    });
+    expect(tried.body.results[0]).toMatchObject({ status: 'rejected', error: { code: 'NOT_FOUND' } });
+    expect(await db.getModels().CustomerReminder.count({ where: { businessId: B.businessId } })).toBe(before);
+  },
   'GET /api/products/:productId/history': async () => {
     await expectSameAsUnknown('GET', (id) => `/api/products/${id}/history`, undefined, B.productId);
     const own = await A.agent.get(`/api/products/${A.productId}/history`).set(biz(A.businessId));
@@ -241,7 +349,7 @@ const CASES = {
     const res = await A.agent.get('/api/sync/pull?since=0').set(biz(A.businessId));
     expect(res.status).toBe(200);
     const text = JSON.stringify(res.body);
-    for (const leak of [B.businessId, B.ownerId, B.deviceId, B.productId, B.sizeId, B.locationId, B.movementId, B.customerId, B.saleId, B.repaymentId, B.photoId, 'Customer B', 'Shop B', 'Owner B', 'Staff B', 'Sandal B', ...B.memberIds]) expect(text).not.toContain(leak);
+    for (const leak of [B.businessId, B.ownerId, B.deviceId, B.productId, B.sizeId, B.locationId, B.movementId, B.customerId, B.saleId, B.repaymentId, B.photoId, B.expenseCategoryId, B.expenseId, B.dayCloseId, B.practiceId, 'Levy B', 'Customer B', 'Shop B', 'Owner B', 'Staff B', 'Sandal B', ...B.memberIds]) expect(text).not.toContain(leak);
   },
   'POST /api/devices/challenge': async () => {
     const before = await db.getModels().DeviceChallenge.count({ where: { businessId: B.businessId } });
@@ -270,6 +378,42 @@ const CASES = {
     expect(res).toEqual({ status: 404, body: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
     const after = await db.getModels().Business.findByPk(B.businessId);
     expect(after.updatedAt.getTime()).toBe(before.updatedAt.getTime());
+  },
+  'POST /api/business/close': async () => {
+    // A's owner naming B's business (with B's own name and A's password): like an unknown business; B stays open.
+    const res = await call(A.agent, 'POST', '/api/business/close', biz(B.businessId), { currentPassword: A.ownerPassword, confirmName: 'Shop B' });
+    expect(res).toEqual({ status: 404, body: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
+    expect((await db.getModels().Business.findByPk(B.businessId)).status).toBe('active');
+  },
+  'DELETE /api/business/close': async () => {
+    const res = await call(A.agent, 'DELETE', '/api/business/close', biz(B.businessId));
+    expect(res).toEqual({ status: 404, body: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
+  },
+  'GET /api/export/:kind.csv': async () => {
+    expect(await call(A.agent, 'GET', '/api/export/customers.csv', biz(B.businessId))).toEqual({ status: 404, body: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
+    // A's own files never contain anything of B's.
+    for (const kind of ['products', 'customers', 'sales?from=2026-01-01&to=2026-12-31', 'repayments?from=2026-01-01&to=2026-12-31', 'expenses?from=2026-01-01&to=2026-12-31']) {
+      const [name, query] = kind.split('?');
+      const own = await A.agent.get(`/api/export/${name}.csv${query ? `?${query}` : ''}`).set(biz(A.businessId));
+      expect(own.status).toBe(200);
+      for (const leak of ['Customer B', 'Sandal B', 'Levy B', 'Owner B', B.ownerPhone]) expect(own.text).not.toContain(leak);
+    }
+  },
+  'POST /api/practice/open': async () => {
+    expect(await call(A.agent, 'POST', '/api/practice/open', biz(B.businessId))).toEqual({ status: 404, body: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
+    expect((await A.agent.post('/api/practice/open').set(biz(A.businessId))).body.practice.businessId).toBe(A.practiceId);
+    // B's practice shop is as closed to A as B itself.
+    expect((await A.agent.get('/api/sync/pull?since=0&practiceNumber=1').set(biz(B.practiceId))).status).toBe(404);
+  },
+  'POST /api/practice/reset': async () => {
+    for (const id of [B.businessId, B.practiceId]) {
+      expect(await call(A.agent, 'POST', '/api/practice/reset', biz(id))).toEqual({ status: 404, body: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
+    }
+    // A resetting its own leaves B's practice shop alone.
+    const samples = () => db.getModels().Product.findAll({ where: { businessId: B.practiceId }, attributes: ['id'], order: ['id'], raw: true });
+    const before = await samples();
+    expect((await A.agent.post('/api/practice/reset').set(biz(A.businessId))).status).toBe(200);
+    expect(await samples()).toEqual(before);
   },
   'GET /api/team': async () => {
     const own = await A.agent.get('/api/team').set(biz(A.businessId));

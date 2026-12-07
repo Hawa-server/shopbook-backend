@@ -44,6 +44,15 @@ const templates = {
     }),
   },
 
+  // Sent to the OWNER when she asks to close her business (BE15), so a
+  // request made by someone else with her password doesn't go unnoticed.
+  business_closing: {
+    en: ({ name, businessName, deleteOn }) => ({
+      subject: `${businessName} will be deleted on ${deleteOn}`,
+      text: `Hello ${name},\n\nYou asked to close ${businessName} in ${PRODUCT_NAME}. Your staff can no longer use it.\n\nEverything recorded for ${businessName} will be deleted for good on ${deleteOn}. Until then you can download your records, or keep the business: sign in to ${PRODUCT_NAME} and tap "Cancel closing".\n\nIf you didn't ask for this, sign in and cancel it straight away, then change your password.`,
+    }),
+  },
+
   // Sent by "Forgot password" to a confirmed email.
   reset_password: {
     en: ({ name, link }) => ({
